@@ -8,8 +8,13 @@ import { readFileSync } from 'node:fs';
 import { compilePolicy } from '../packages/core/src/index.ts';
 import { comboParams } from '../packages/edge/src/index.ts';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
 
-const COLLECTOR = 'http://localhost:8789', APP = 'http://localhost:3100';
+// Free ports, so other local dev servers can't collide with the test.
+const freePort = () => new Promise<number>((res, rej) => { const s = createServer(); s.on('error', rej); s.listen(0, () => { const p = (s.address() as { port: number }).port; s.close(() => res(p)); }); });
+const CPORT = await freePort(), APORT = await freePort();
+
+const COLLECTOR = `http://localhost:${CPORT}`, APP = `http://localhost:${APORT}`;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/130 Safari/537.36';
 const procs: ChildProcess[] = [];
 const up = async (url: string) => { for (let i = 0; i < 100; i++) { try { if ((await fetch(url)).status < 500) return; } catch {} await new Promise((r) => setTimeout(r, 200)); } throw new Error('timeout ' + url); };
@@ -26,11 +31,11 @@ assert.ok(manifest.routes['/landing'], 'defaults fallback is static');
 assert.ok(!manifest.routes['/'], 'home stays dynamic (cookies)');
 
 try {
-  procs.push(spawn('npx', ['tsx', 'packages/server/src/node.ts'], { env: { ...process.env, PORT: '8789', SWITCHMAN_DB: ':memory:', SWITCHMAN_ADMIN_KEY: 'k' }, stdio: 'ignore' }));
+  procs.push(spawn('npx', ['tsx', 'packages/server/src/node.ts'], { env: { ...process.env, PORT: String(CPORT), SWITCHMAN_DB: ':memory:', SWITCHMAN_ADMIN_KEY: 'k' }, stdio: 'ignore' }));
   await up(COLLECTOR + '/health');
   const put = await fetch(`${COLLECTOR}/v1/sites/next-demo`, { method: 'PUT', headers: { authorization: 'Bearer k' }, body: JSON.stringify(cfg) });
   assert.equal(put.status, 200);
-  procs.push(spawn('npx', ['next', 'start', '-p', '3100'], { cwd: 'examples/next', env: { ...process.env, SWITCHMAN_COLLECTOR: COLLECTOR }, stdio: 'ignore' }));
+  procs.push(spawn('npx', ['next', 'start', '-p', String(APORT)], { cwd: 'examples/next', env: { ...process.env, SWITCHMAN_COLLECTOR: COLLECTOR }, stdio: 'ignore' }));
   await up(APP + '/');
 
   const seen = new Map<string, number>();

@@ -1,0 +1,43 @@
+{
+  "name": "create-switchman",
+  "version": "0.1.0",
+  "description": "Set up Switchman in your project: npm create switchman",
+  "type": "module",
+  "license": "MIT",
+  "author": "Giorgio Liapakis",
+  "homepage": "https://switchman.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giorgioliapakis/switchman.git"
+  },
+  "bugs": {
+    "url": "https://github.com/giorgioliapakis/switchman/issues"
+  },
+  "keywords": [
+    "cro",
+    "conversion-optimization",
+    "ab-testing",
+    "multi-armed-bandit",
+    "thompson-sampling",
+    "personalization",
+    "create"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "bin": {
+    "create-switchman": "./src/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@switchman/cli": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "create-switchman": "./dist/index.js"
+    }
+  }
+}

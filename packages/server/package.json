@@ -1,4 +1,62 @@
-{ "name": "@switchman/server", "version": "0.1.0", "type": "module", "license": "MIT",
-  "exports": { ".": "./src/index.ts", "./sources": "./src/sources/index.ts" },
-  "bin": { "switchman-server": "./src/node.ts" },
-  "dependencies": { "@switchman/core": "workspace:*", "@switchman/runtime": "workspace:*", "hono": "^4.6.0", "@hono/node-server": "^1.13.0" } }
+{
+  "name": "@switchman/server",
+  "version": "0.1.0",
+  "description": "Switchman collector: ingest, training, live controls, planner, autopilot and dashboard. Node + SQLite or Cloudflare Workers + D1.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Giorgio Liapakis",
+  "homepage": "https://switchman.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giorgioliapakis/switchman.git"
+  },
+  "bugs": {
+    "url": "https://github.com/giorgioliapakis/switchman/issues"
+  },
+  "keywords": [
+    "cro",
+    "conversion-optimization",
+    "ab-testing",
+    "multi-armed-bandit",
+    "thompson-sampling",
+    "personalization",
+    "hono",
+    "sqlite",
+    "cloudflare-d1"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./sources": "./src/sources/index.ts"
+  },
+  "bin": {
+    "switchman-server": "./src/node.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@switchman/core": "workspace:*",
+    "@switchman/runtime": "workspace:*",
+    "hono": "^4.6.0",
+    "@hono/node-server": "^1.13.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./sources": {
+        "types": "./dist/sources/index.d.ts",
+        "default": "./dist/sources/index.js"
+      }
+    },
+    "bin": {
+      "switchman-server": "./dist/node.js"
+    }
+  }
+}

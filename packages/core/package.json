@@ -1,2 +1,43 @@
-{ "name": "@switchman/core", "version": "0.1.0", "type": "module", "license": "MIT",
-  "exports": { ".": "./src/index.ts" } }
+{
+  "name": "@switchman/core",
+  "version": "0.1.0",
+  "description": "Switchman core: the shared decide() function, config validation and the Thompson-sampling trainer.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Giorgio Liapakis",
+  "homepage": "https://switchman.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giorgioliapakis/switchman.git"
+  },
+  "bugs": {
+    "url": "https://github.com/giorgioliapakis/switchman/issues"
+  },
+  "keywords": [
+    "cro",
+    "conversion-optimization",
+    "ab-testing",
+    "multi-armed-bandit",
+    "thompson-sampling",
+    "personalization"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+# Opens a "Version packages" PR from pending changesets; merging it publishes to npm.
+# Off until the repo variable NPM_RELEASE is set to "true" (after the first manual publish and
+# after trusted publishing is configured for each package on npmjs.com). See RELEASING.md.
+name: release
+on:
+  push:
+    branches: [main]
+concurrency: release
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write   # npm trusted publishing (OIDC) + provenance
+jobs:
+  release:
+    if: vars.NPM_RELEASE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm, registry-url: 'https://registry.npmjs.org' }
+      - run: npm install -g npm@latest   # trusted publishing needs npm >= 11.5
+      - run: pnpm install --frozen-lockfile
+      - uses: changesets/action@v1
+        with:
+          version: pnpm version-packages
+          publish: pnpm release
+          title: 'Version packages'
+          commit: 'Version packages'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_CONFIG_PROVENANCE: 'true'

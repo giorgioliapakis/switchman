@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": ".build/dts"
+  },
+  "include": ["packages/core/src", "packages/edge/src", "packages/server/src", "packages/cli/src", "packages/create-switchman/src"]
+}
