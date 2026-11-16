@@ -1,0 +1,17 @@
+{
+  "site": "demo",
+  "collector": "http://localhost:8787",
+  "objective": { "events": ["signup"], "window": "1h" },
+  "control": 0.1,
+  "explore": 0.05,
+  "pages": {
+    "home": {
+      "routes": ["/", "/index.html"],
+      "slots": {
+        "hero": { "variants": ["default", "autopilot", "pain"], "personalize_by": ["device"] },
+        "cta": { "variants": ["default", "free"] },
+        "proof": { "variants": ["default", "numbers"], "fixed_share": 1 }
+      }
+    }
+  }
+}

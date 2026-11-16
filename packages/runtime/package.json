@@ -1,0 +1,4 @@
+{ "name": "@switchman/runtime", "version": "0.1.0", "type": "module", "license": "MIT",
+  "exports": { ".": "./src/index.ts", "./dist/sm.min.js": "./dist/sm.min.js" },
+  "scripts": { "build": "node build.mjs", "size": "node build.mjs --size" },
+  "dependencies": { "@switchman/core": "workspace:*" } }

@@ -1,0 +1,15 @@
+{
+  "site": "next-demo",
+  "collector": "http://localhost:8787",
+  "objective": { "events": "signup", "window": "24h" },
+  "pages": {
+    "home": { "routes": ["/"], "slots": { "hero": { "variants": ["default", "autopilot"] } } },
+    "landing": {
+      "routes": ["/landing"],
+      "slots": {
+        "hero": { "variants": ["default", "autopilot"] },
+        "cta": { "variants": ["default", "free"] }
+      }
+    }
+  }
+}

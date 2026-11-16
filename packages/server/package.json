@@ -1,0 +1,4 @@
+{ "name": "@switchman/server", "version": "0.1.0", "type": "module", "license": "MIT",
+  "exports": { ".": "./src/index.ts", "./sources": "./src/sources/index.ts" },
+  "bin": { "switchman-server": "./src/node.ts" },
+  "dependencies": { "@switchman/core": "workspace:*", "@switchman/runtime": "workspace:*", "hono": "^4.6.0", "@hono/node-server": "^1.13.0" } }

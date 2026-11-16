@@ -1,0 +1,32 @@
+{
+  "name": "switchman-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "vitest run",
+    "test:e2e": "pnpm --filter @switchman/runtime build && playwright test",
+    "sim": "tsx sim/run.ts",
+    "size": "pnpm --filter @switchman/runtime size",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "pnpm --filter @switchman/runtime build && tsx packages/server/src/node.ts",
+    "test:next": "pnpm --filter switchman-next-example build && tsx tests/next-e2e.ts",
+    "test:all": "pnpm test && pnpm test:e2e && pnpm test:next"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "miniflare": "^4.20260730.0",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  },
+  "packageManager": "pnpm@11.14.0",
+  "engines": {
+    "node": ">=22.5"
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+dist
+*.db
+*.db-*
+test-results
+playwright-report
+.context
+.wrangler
+.next
+next-env.d.ts
+*.tsbuildinfo

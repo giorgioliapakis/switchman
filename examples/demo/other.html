@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- switchman --><style>[data-sm-variant]:not([hidden]){display:contents}</style><script data-cfasync="false" src="/v1/s/demo.js"></script><!-- /switchman -->
+<title>Not routed</title>
+<style>
+  :root { --ink: #16130f; --paper: #f7f4ee; --accent: #e8572a; --muted: #6b655c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.55 ui-sans-serif, system-ui, -apple-system, sans-serif; color: var(--ink); background: var(--paper); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+  nav { display: flex; justify-content: space-between; align-items: center; padding: 22px 0; font-weight: 600; }
+  nav a { color: inherit; text-decoration: none; margin-left: 22px; font-weight: 500; color: var(--muted); }
+  .hero { padding: 72px 0 40px; min-height: 260px; }
+  .hero h1 { font-size: clamp(36px, 6vw, 64px); line-height: 1.04; letter-spacing: -0.03em; margin: 0 0 18px; max-width: 14ch; }
+  .hero p { font-size: 20px; color: var(--muted); max-width: 46ch; margin: 0; min-height: 62px; }
+  .cta { margin: 34px 0 0; display: flex; gap: 14px; align-items: center; height: 52px; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 14px 22px; cursor: pointer; background: var(--ink); color: var(--paper); }
+  .cta small { color: var(--muted); }
+  .proof { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 48px 0; height: 190px; }
+  .card { background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 1px 0 #0001; }
+  .card b { display: block; font-size: 28px; letter-spacing: -0.02em; }
+  .how { padding: 24px 0 80px; color: var(--muted); }
+  code { background: #fff; padding: 2px 6px; border-radius: 6px; font-size: 15px; }
+  #thanks { display: none; color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav><span>Switchman</span><span><a href="#how">How it works</a><a href="https://github.com/">GitHub</a></span></nav>
+
+  <section class="hero" data-sm-slot="hero">
+    <div data-sm-variant="default">
+      <h1>Optimise your conversion rate automatically</h1>
+      <p>Open-source routing that learns which variant converts for each visitor, and sends them there.</p>
+    </div>
+    <div data-sm-variant="autopilot" hidden data-nosnippet>
+      <h1>Put your landing page on autopilot</h1>
+      <p>Write variants. Switchman sends every visitor to the one most likely to convert, and proves it against a control.</p>
+    </div>
+    <div data-sm-variant="pain" hidden data-nosnippet>
+      <h1>Stop waiting weeks for A/B tests</h1>
+      <p>Traffic shifts to what works while you sleep. No fixed splits, no significance calculators, no flicker.</p>
+    </div>
+  </section>
+
+  <div class="cta" data-sm-slot="cta">
+    <div data-sm-variant="default"><button id="signup">Get started</button> <small>5-minute setup</small></div>
+    <div data-sm-variant="free" hidden data-nosnippet><button id="signup-free">Start free, self-host it</button> <small>MIT licensed</small></div>
+  </div>
+  <p id="thanks">Thanks! (conversion tracked)</p>
+
+  <section data-sm-slot="proof">
+    <div data-sm-variant="default"><div class="proof">
+      <div class="card"><b>No flicker</b>Decided before first paint</div>
+      <div class="card"><b>~4 KB</b>One tiny script, gzipped</div>
+      <div class="card"><b>Your analytics</b>GA4, PostHog, Segment…</div>
+    </div></div>
+    <div data-sm-variant="numbers" hidden data-nosnippet><div class="proof">
+      <div class="card"><b>75% less</b>regret than a 50/50 split*</div>
+      <div class="card"><b>10% control</b>Every win is measured</div>
+      <div class="card"><b>0 ms</b>Waiting on hidden content</div>
+    </div></div>
+  </section>
+
+  <section class="how" id="how">
+    <p>Install: <code>&lt;script src="https://your-collector/v1/s/site.js"&gt;</code>, mark variants with <code>data-sm-variant</code>, call <code>switchman.track('signup')</code>.</p>
+    <p><small>* simulated, see <code>pnpm sim</code></small></p>
+  </section>
+</div>
+<script>
+  document.querySelectorAll('#signup, #signup-free').forEach(function (b) {
+    b.addEventListener('click', function () {
+      window.switchman && switchman.track('signup');
+      document.getElementById('thanks').style.display = 'block';
+    });
+  });
+</script>
+</body>
+</html>
