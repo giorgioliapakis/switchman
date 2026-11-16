@@ -1,4 +1,52 @@
-{ "name": "@switchman/runtime", "version": "0.1.0", "type": "module", "license": "MIT",
-  "exports": { ".": "./src/index.ts", "./dist/sm.min.js": "./dist/sm.min.js" },
-  "scripts": { "build": "node build.mjs", "size": "node build.mjs --size" },
-  "dependencies": { "@switchman/core": "workspace:*" } }
+{
+  "name": "@switchman/runtime",
+  "version": "0.1.0",
+  "description": "Switchman browser runtime: a <5 KB gzip script that picks each visitor's variant before first paint.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Giorgio Liapakis",
+  "homepage": "https://switchman.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giorgioliapakis/switchman.git"
+  },
+  "bugs": {
+    "url": "https://github.com/giorgioliapakis/switchman/issues"
+  },
+  "keywords": [
+    "cro",
+    "conversion-optimization",
+    "ab-testing",
+    "multi-armed-bandit",
+    "thompson-sampling",
+    "personalization",
+    "browser",
+    "no-flicker"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./dist/sm.min.js": "./dist/sm.min.js"
+  },
+  "files": [
+    "dist/sm.min.js"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "size": "node build.mjs --size"
+  },
+  "dependencies": {
+    "@switchman/core": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./dist/sm.min.js": "./dist/sm.min.js",
+      "./sm.min.js": "./dist/sm.min.js"
+    },
+    "unpkg": "./dist/sm.min.js",
+    "jsdelivr": "./dist/sm.min.js"
+  }
+}

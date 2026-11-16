@@ -12,6 +12,8 @@ jobs:
       - run: pnpm size
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm build:packages
+      - run: pnpm pack:check
       - run: npx playwright install --with-deps chromium
       - run: pnpm test:e2e
       - run: pnpm test:next

@@ -1,4 +1,66 @@
-{ "name": "@switchman/edge", "version": "0.1.0", "type": "module", "license": "MIT",
-  "exports": { ".": "./src/index.ts", "./next": "./src/next.ts", "./worker": "./src/worker.ts" },
-  "dependencies": { "@switchman/core": "workspace:*" },
-  "peerDependencies": { "next": ">=14" }, "peerDependenciesMeta": { "next": { "optional": true } } }
+{
+  "name": "@switchman/edge",
+  "version": "0.1.0",
+  "description": "Switchman at the edge: decide before render in Next.js (proxy/middleware) or a Cloudflare Worker.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Giorgio Liapakis",
+  "homepage": "https://switchman.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giorgioliapakis/switchman.git"
+  },
+  "bugs": {
+    "url": "https://github.com/giorgioliapakis/switchman/issues"
+  },
+  "keywords": [
+    "cro",
+    "conversion-optimization",
+    "ab-testing",
+    "multi-armed-bandit",
+    "thompson-sampling",
+    "personalization",
+    "nextjs",
+    "cloudflare-workers",
+    "edge"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./next": "./src/next.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@switchman/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "next": ">=14"
+  },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./next": {
+        "types": "./dist/next.d.ts",
+        "default": "./dist/next.js"
+      },
+      "./worker": {
+        "types": "./dist/worker.d.ts",
+        "default": "./dist/worker.js"
+      }
+    }
+  }
+}

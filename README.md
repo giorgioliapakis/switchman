@@ -43,10 +43,14 @@ Stripe connector. Use the parts you want.
 
 ## Quickstart
 
+> Packages aren't on npm yet. Until then, run from this repo: `pnpm install && pnpm dev` starts a collector,
+> and `pnpm exec switchman` runs the CLI.
+
 ```bash
-pnpm install && pnpm dev                     # collector on :8787 (SQLite), admin key "dev-admin-key"
-npx switchman init acme                       # writes switchman.config.json, prints the snippet
-SWITCHMAN_ADMIN_KEY=dev-admin-key npx switchman push
+npx @switchman/server                         # collector on :8787 (Node + SQLite); set SWITCHMAN_ADMIN_KEY
+npm create switchman acme                     # in your site: writes switchman.config.json, prints the snippet
+npm install --save-dev @switchman/cli         # then `npx switchman …` works in the project
+SWITCHMAN_ADMIN_KEY=… npx switchman push
 ```
 
 ```html
@@ -231,7 +235,7 @@ docs/              SPEC (research + decisions), SOURCES (plug-ins), SHOPIFY (app
 * A BigQuery/GA4 warehouse source.
 * Models beyond segment shrinkage (such as LinUCB).
 * Dashboard team accounts.
-* npm publishing: the packages ship TypeScript sources, and only the runtime is built.
+* The first npm release (the packages build and pass a pack-and-install check; see RELEASING.md).
 * The Shopify app, which is a design for now (docs/SHOPIFY.md).
 * The PostHog source is tested against a mocked query API, not yet against a live project.
 

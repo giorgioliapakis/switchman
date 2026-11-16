@@ -1,15 +1,48 @@
 {
-  "name": "switchman",
+  "name": "@switchman/cli",
   "version": "0.1.0",
+  "description": "Switchman CLI and MCP server: init, validate, push, results, plans, live controls and agent briefs.",
   "type": "module",
   "license": "MIT",
+  "author": "Giorgio Liapakis",
+  "homepage": "https://switchman.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/giorgioliapakis/switchman.git"
+  },
+  "bugs": {
+    "url": "https://github.com/giorgioliapakis/switchman/issues"
+  },
+  "keywords": [
+    "cro",
+    "conversion-optimization",
+    "ab-testing",
+    "multi-armed-bandit",
+    "thompson-sampling",
+    "personalization",
+    "cli",
+    "mcp",
+    "agents"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
   "bin": {
     "switchman": "./src/index.ts"
   },
+  "files": [
+    "dist"
+  ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@switchman/core": "workspace:*",
     "@switchman/runtime": "workspace:*",
     "zod": "^4.6.7"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "switchman": "./dist/index.js"
+    }
   }
 }

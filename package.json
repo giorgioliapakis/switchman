@@ -11,9 +11,15 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "pnpm --filter @switchman/runtime build && tsx packages/server/src/node.ts",
     "test:next": "pnpm --filter switchman-next-example build && tsx tests/next-e2e.ts",
-    "test:all": "pnpm test && pnpm test:e2e && pnpm test:next"
+    "test:all": "pnpm test && pnpm test:e2e && pnpm test:next",
+    "build:packages": "node scripts/build-packages.mjs",
+    "pack:check": "node scripts/pack-check.mjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "pnpm build:packages && pnpm pack:check && changeset publish"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.0.3",
     "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.6",
     "esbuild": "^0.28.2",

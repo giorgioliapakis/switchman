@@ -15,7 +15,7 @@ If the `switchman` MCP server is connected, prefer its tools (`switchman_status`
 `switchman_plan`, `switchman_brief`, `switchman_learnings`, `switchman_doctor`, `switchman_history`). They return the same data.
 
 ## Setup (once)
-1. Run `npx switchman init <site>`. It writes the config and prints the `<head>` snippet.
+1. Run `npm create switchman <site>`. It writes the config and prints the `<head>` snippet. Then `npm install --save-dev @switchman/cli` so `npx switchman` works in the project.
 2. Install in one of these ways:
    - **Script tag, first in `<head>`**, synchronous.
    - `switchman snippet --hold` for an async script that hides only routed slots, for at most `wait_ms`.
