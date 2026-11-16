@@ -1,0 +1,15 @@
+name = "switchman-collector"
+main = "src/worker.ts"
+compatibility_date = "2026-08-01"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.min.js"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "switchman"
+database_id = "REPLACE_ME"
+
+[triggers]
+crons = ["0 * * * *"]

@@ -1,0 +1,62 @@
+# Switchman autopilot for GitHub Actions (template: copy to .github/workflows/ in your site repo).
+#
+# Weekly, a coding agent reads what Switchman learned and opens a PR: it retires clear losers,
+# codifies winners into the default markup, and writes new challengers where the plan asks
+# for them. Nothing ships until you merge, so every change goes through review.
+#
+# Promotion/retirement *traffic* changes need no PR: enable `autopilot.promote` / `autopilot.retire`
+# in switchman.config.json and the collector applies them itself. This workflow covers the part
+# that needs code: changing the markup.
+#
+# Secrets: SWITCHMAN_ADMIN_KEY, ANTHROPIC_API_KEY. Variable: SWITCHMAN_COLLECTOR (https://switch.example.com).
+name: switchman-autopilot
+on:
+  schedule: [{ cron: '0 6 * * 1' }]   # Mondays 06:00 UTC
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  autopilot:
+    runs-on: ubuntu-latest
+    env:
+      SWITCHMAN_ADMIN_KEY: ${{ secrets.SWITCHMAN_ADMIN_KEY }}
+      SWITCHMAN_COLLECTOR: ${{ vars.SWITCHMAN_COLLECTOR }}
+      SWITCHMAN_ACTOR: github-autopilot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: What does Switchman recommend?
+        id: plan
+        run: |
+          npx switchman doctor
+          npx switchman plan --json > /tmp/plan.json
+          npx switchman plan
+          echo "count=$(node -e "console.log(require('/tmp/plan.json').recommendations.filter(r => ['codify','challenge','retire','fix'].includes(r.type)).length)")" >> "$GITHUB_OUTPUT"
+      - name: Let the agent do the code work
+        if: steps.plan.outputs.count != '0'
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            Use the Switchman skill (skills/switchman/SKILL.md). Recommendations are in /tmp/plan.json.
+            For each recommendation:
+            - codify: make the winning variant the default in the markup and config, remove the others.
+            - retire: remove the variant from the markup and config.
+            - challenge: run `npx switchman brief <page>/<slot> --html <built dir>`, then write ONE new
+              challenger that tests a single idea the learnings don't already cover. Fill in
+              variant_info (hypothesis, parent, tags).
+            - fix: fix the tracking or markup problem it describes.
+            Never change prices or legal terms. Run `npx switchman validate --html <built dir>` until it passes.
+            Write a short PR description to /tmp/pr.md: what changed and the evidence for it.
+          claude_args: --allowedTools "Bash(npx switchman:*),Bash(npm run build:*),Read,Edit,Write,Glob,Grep"
+      - name: Open the PR
+        if: steps.plan.outputs.count != '0'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: switchman/autopilot
+          title: 'Switchman autopilot: weekly variant update'
+          body-path: /tmp/pr.md
+          commit-message: 'switchman: apply autopilot recommendations'
+# After merge, your deploy pipeline should run `npx switchman push` so the collector knows the new variants.

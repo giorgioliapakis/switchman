@@ -1,0 +1,15 @@
+{
+  "name": "switchman",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "switchman": "./src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@switchman/core": "workspace:*",
+    "@switchman/runtime": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

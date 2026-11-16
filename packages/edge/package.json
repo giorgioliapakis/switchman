@@ -1,0 +1,4 @@
+{ "name": "@switchman/edge", "version": "0.1.0", "type": "module", "license": "MIT",
+  "exports": { ".": "./src/index.ts", "./next": "./src/next.ts", "./worker": "./src/worker.ts" },
+  "dependencies": { "@switchman/core": "workspace:*" },
+  "peerDependencies": { "next": ">=14" }, "peerDependenciesMeta": { "next": { "optional": true } } }
