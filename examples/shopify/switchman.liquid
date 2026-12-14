@@ -1,0 +1,15 @@
+{% comment %}Example theme app block. The runtime must be loaded in the theme head after consent.{% endcomment %}
+<section data-sm-slot="hero" {{ block.shopify_attributes }}>
+  <div data-sm-variant="default"><h1>{{ block.settings.original | escape }}</h1></div>
+  <div data-sm-variant="challenger" hidden data-nosnippet><h1>{{ block.settings.challenger | escape }}</h1></div>
+</section>
+{% schema %}
+{
+  "name": "Switchman headline",
+  "target": "section",
+  "settings": [
+    { "type": "text", "id": "original", "label": "Default" },
+    { "type": "text", "id": "challenger", "label": "Challenger" }
+  ]
+}
+{% endschema %}

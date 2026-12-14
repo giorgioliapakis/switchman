@@ -45,7 +45,7 @@ export interface PostHogSourceOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-const HOW = /^[CFEBUD]$/;
+const HOW = /^[CFEBUDH]$/;
 const PROP = /^[A-Za-z_$][A-Za-z0-9_$]{0,99}$/;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 

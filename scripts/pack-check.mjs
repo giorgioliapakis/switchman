@@ -72,6 +72,8 @@ step('ESM imports: core, edge, edge/worker, server, server/sources, runtime sm.m
 writeFileSync(join(app, 'consumer.ts'), `
 import { decide, validateConfig, type Config, type Policy } from '@switchman/core';
 import { createEdge } from '@switchman/edge';
+import { start } from '@switchman/runtime/signals';
+const stop: () => void = start(['click']);
 import { createApp, Store } from '@switchman/server';
 import { posthogSource } from '@switchman/server/sources';
 const c: Config = { site: 'acme', objective: { events: 'signup' }, pages: { home: { routes: ['/'], slots: { hero: { variants: ['a', 'b'] } } } } };
@@ -86,15 +88,6 @@ step('types resolve under NodeNext');
 
 // 5. CLI + create-switchman.
 const site = join(tmp, 'site'); mkdirSync(site);
-const out = run(join(app, 'node_modules', '.bin', 'create-switchman'), ['acme', '--collector', base], site);
-assert.ok(existsSync(join(site, 'switchman.config.json')), 'create-switchman wrote the config');
-assert.match(out, /data-sm-slot/);
-const cfg = JSON.parse(readFileSync(join(site, 'switchman.config.json'), 'utf8'));
-assert.equal(cfg.site, 'acme');
-const sw = join(app, 'node_modules', '.bin', 'switchman');
-assert.match(run(sw, ['validate'], site), /ok|valid/i);
-step('npm create switchman -> config; switchman validate');
-
 // 6. A real collector from the published bin, driven by the published CLI.
 const db = join(tmp, 'sm.db');
 const srv = spawn(join(app, 'node_modules', '.bin', 'switchman-server'), [], {
@@ -104,6 +97,14 @@ let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d
 try {
   for (let i = 0; i < 50 && !/collector on/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   assert.match(log, /collector on/, 'server started: ' + log);
+  const out = run(join(app, 'node_modules', '.bin', 'create-switchman'), ['acme', '--collector', base], site, { SWITCHMAN_ADMIN_KEY: 'pack-check' });
+  assert.ok(existsSync(join(site, 'switchman.config.json')), 'create-switchman wrote the config');
+  assert.match(out, /acme.js/);
+  const cfg = JSON.parse(readFileSync(join(site, 'switchman.config.json'), 'utf8'));
+  assert.equal(cfg.site, 'acme');
+  const sw = join(app, 'node_modules', '.bin', 'switchman');
+  assert.match(run(sw, ['validate'], site), /ok|valid/i);
+  step('npm create switchman -> config; switchman validate');
   run(sw, ['push'], site, { SWITCHMAN_ADMIN_KEY: 'pack-check' });
   const js = await (await fetch(`${base}/v1/s/acme.js`)).text();
   assert.ok(js.includes('acme') && js.length > 5000, 'serves the site script');

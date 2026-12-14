@@ -7,5 +7,5 @@
     "rootDir": ".",
     "outDir": ".build/dts"
   },
-  "include": ["packages/core/src", "packages/edge/src", "packages/server/src", "packages/cli/src", "packages/create-switchman/src"]
+  "include": ["packages/core/src", "packages/runtime/src/signals.ts", "packages/edge/src", "packages/server/src", "packages/cli/src", "packages/create-switchman/src"]
 }

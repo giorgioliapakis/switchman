@@ -22,6 +22,8 @@ export interface StripeConversion {
 
 export interface StripeWebhookResult {
   conversions: StripeConversion[];
+  payment?: string;
+  refund?: { payment: string; amount: number; currency: string };
   /** Why nothing was produced ('' when the event was used). Respond 200 either way. */
   ignored: string;
 }
@@ -120,6 +122,13 @@ export async function handleStripeWebhook(rawBody: string, signatureHeader: stri
   const o = evt?.data?.object;
   const id = str(evt?.id);
   if (!id || !o || typeof o !== 'object') return { conversions: [], ignored: 'not a Stripe event' };
+  if (evt.type === 'charge.refunded') {
+    const payment = idOf(o.payment_intent);
+    if (!payment || !Number.isFinite(o.amount_refunded) || o.amount_refunded < 0)
+      return { conversions: [], ignored: 'missing payment or refund amount' };
+    const currency = str(o.currency, 8)?.toLowerCase() || '';
+    return { conversions: [], ignored: '', refund: { payment, amount: fromMinorUnits(o.amount_refunded, currency), currency } };
+  }
   const name = (t: StripeEventType) =>
     typeof opts.eventName === 'string' ? opts.eventName : opts.eventName?.[t] ?? 'purchase';
   const ts = Number.isFinite(evt.created) ? evt.created * 1000 : opts.now ?? Date.now();
@@ -162,5 +171,6 @@ export async function handleStripeWebhook(rawBody: string, signatureHeader: stri
   if (vid) c.vid = vid;
   if (account) c.account = account;
   if (currency) c.currency = currency;
-  return { conversions: [c], ignored: '' };
+  const payment = type === 'payment_intent.succeeded' ? idOf(o.id) : idOf(o.payment_intent);
+  return { conversions: [c], ignored: '', ...(payment && { payment }) };
 }

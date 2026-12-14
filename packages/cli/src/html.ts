@@ -25,10 +25,32 @@ export function scan(html: string): Found[] {
   return out;
 }
 
-/** Add data-nosnippet to hidden variants so search snippets only quote the default. */
+/** Stamp hidden variants and defer their image downloads. Keep explicit loading
+ * choices (including eager LCP candidates) and skip inline JS, CSS and comments. */
 export function stamp(html: string): string {
-  return html.replace(TAG, (t, _n, a) =>
-    attr(a, 'data-sm-variant') != null && has(a, 'hidden') && !has(a, 'data-nosnippet') ? t.replace(/>$/, ' data-nosnippet>').replace(/\s\/ data-nosnippet>$/, ' data-nosnippet />') : t);
+  const tokens = /<!--[\s\S]*?-->|<(script|style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>|<(\/?)([a-z][\w-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  const stack: string[] = [];
+  return html.replace(tokens, (tag, _raw, closing, name, attrs) => {
+    if (!name) return tag;
+    name = name.toLowerCase();
+    if (closing) {
+      const i = stack.lastIndexOf(name);
+      if (i >= 0) stack.length = i;
+      return tag;
+    }
+    // An omitted end tag can end a hidden variant before the next sibling.
+    if (/^(li|p|tr|td|th|option|dt|dd)$/.test(name)) {
+      const index = stack.lastIndexOf(name);
+      if (index >= 0 && !stack.slice(index + 1).some(tag => /^(ul|ol|table|dl)$/.test(tag))) stack.length = index;
+    }
+    const hidden = attr(attrs, 'data-sm-variant') != null && has(attrs, 'hidden');
+    const lazy = stack.length && name === 'img' && !has(attrs, 'loading');
+    if ((hidden || stack.length) && !/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name) && !/\/\s*$/.test(attrs)) {
+      stack.push(name);
+    }
+    const add = lazy ? 'loading="lazy"' : hidden && !has(attrs, 'data-nosnippet') ? 'data-nosnippet' : '';
+    return add ? tag.replace(/(\s*\/?>)$/, ' ' + add + '$1') : tag;
+  });
 }
 
 export const BASE_CSS = '<style>[data-sm-variant]:not([hidden]){display:contents}</style>';
@@ -38,7 +60,7 @@ export interface SnippetOptions {
    * block (default): blocking script tag; decided before first paint, nothing hidden.
    * hold: async script; only slots are hidden (space kept) until it decides or `waitMs` passes,
    *       after which defaults show and the view isn't recorded. The rest of the page paints at once.
-   * inline: runtime + policy inlined (pass `inlineJs`); zero requests.
+   * inline: runtime + policy inlined (pass `inlineJs`); expired scripts fall back to hold mode.
    */
   mode?: 'block' | 'hold' | 'inline';
   /** Hold mode: max ms slots stay hidden (default 1000). */
@@ -60,7 +82,16 @@ export function snippet(collector: string, site: string, opts: SnippetOptions | 
   let s: string;
   if (mode === 'inline') {
     if (!o.inlineJs) throw new Error('snippet: inline mode needs inlineJs');
-    s = `<script data-cfasync="false">${o.inlineJs.replace(/<\/script/gi, '<\\/script')}</script>`;
+    // Collector scripts end in Switchman.init(policy,{e,expires}). A stale static
+    // build needs a live decision even on a first visit. Hold only its slots.
+    let js = o.inlineJs;
+    const expires = /,"expires":(\d+)\}\);?\s*$/.exec(js)?.[1];
+    if (expires) {
+      const wait = Math.max(0, Math.round(o.waitMs ?? 1000));
+      js = `if(Date.now()<=${expires}){\n${js}\n}else{${holdBootstrap(wait)};` +
+        `document.head.appendChild(document.createElement('script')).src=${JSON.stringify(src)}}`;
+    }
+    s = `<script data-cfasync="false">${js.replace(/<\/script/gi, '<\\/script')}</script>`;
   } else if (mode === 'hold') {
     const ms = Math.max(0, Math.round(o.waitMs ?? 1000));
     s = `<script data-cfasync="false">${holdBootstrap(ms)}</script><script async src="${src}"></script>`;

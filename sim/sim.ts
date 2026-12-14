@@ -2,7 +2,7 @@
  * Traffic simulator: drives the real decide() + trainSlot() with synthetic visitors whose
  * true conversion rates we know, retraining once per simulated day like production.
  */
-import { decide, emptyArm, rng, segKey, trainSlot, type Arm, type Policy, type SlotData } from '../packages/core/src/index.ts';
+import { decide, emptyArm, normal, rng, segKey, trainSlot, type Arm, type Policy, type SlotData } from '../packages/core/src/index.ts';
 
 export interface Scenario {
   name: string;
@@ -12,6 +12,11 @@ export interface Scenario {
   mobileShare: number;
   days: number;
   visitsPerDay: number;
+  /** First day of a new regime (zero based). */
+  shift?: { day: number; truth?: Scenario['truth']; mobileShare?: number; visitsPerDay?: number };
+  delayDays?: number;
+  /** Mean conversion value per arm, with log-normal dispersion. */
+  value?: { means: number[]; sigma: number; cap?: number };
 }
 
 export type Strategy = 'ab' | 'bandit' | 'contextual';
@@ -19,6 +24,9 @@ export type Strategy = 'ab' | 'bandit' | 'contextual';
 export interface Result {
   strategy: Strategy;
   conversions: number;
+  totalValue: number;
+  pendingRouted: number;
+  expectedValueRegret: number;
   visits: number;
   oracle: number;
   regret: number;
@@ -37,36 +45,61 @@ export function simulate(sc: Scenario, strategy: Strategy, seed = 1): Result {
     pages: { home: { routes: ['/'], slots: { hero: { variants: sc.variants, ...(by ? { by } : {}), ...(strategy === 'ab' ? { fixed: 1 } : {}) } } } },
   };
   const S = P.pages.home.slots.hero;
-  const data: SlotData = { variants: sc.variants, all: sc.variants.map(emptyArm), segs: {} };
+  const delay = sc.delayDays ?? 0;
+  if (!Number.isInteger(delay) || delay < 0) throw new Error('delayDays must be a non-negative integer');
+  const values = rng(seed ^ 0xa3494);
+  const fresh = (): SlotData => ({ variants: sc.variants, all: sc.variants.map(emptyArm), segs: {} });
+  const data = fresh();
+  const pending = new Map<number, SlotData>();
+  const merge = (to: Arm[], from: Arm[]) => from.forEach((x, i) => {
+    to[i].n += x.n; to[i].conv += x.conv; to[i].value += x.value; to[i].value2 += x.value2;
+  });
+  let totalValue = 0, expectedValueRegret = 0;
   const routed = emptyArm(), control = emptyArm();
-  let conv = 0, visits = 0, oracle = 0, expRouted = 0, expControl = 0, nRouted = 0;
+  let conv = 0, visits = 0, oracle = 0, expRouted = 0, expDefault = 0, nRouted = 0;
   for (let day = 0; day < sc.days; day++) {
-    for (let i = 0; i < sc.visitsPerDay; i++) {
-      const device = r() < sc.mobileShare ? 'mobile' : 'desktop';
+    const phase = sc.shift && day >= sc.shift.day ? sc.shift : undefined;
+    const today = fresh();
+    pending.set(day + delay, today);
+    for (let i = 0; i < (phase?.visitsPerDay ?? sc.visitsPerDay); i++) {
+      const device = r() < (phase?.mobileShare ?? sc.mobileShare) ? 'mobile' : 'desktop';
       const ctx = { device, source: 'direct', ad_network: 'none', campaign: 'none', visit: 'new', time_of_day: 'morning', day_type: 'weekday' };
       const id = `${seed}-${day}-${i}`;
       const D = decide(P, 'home', ctx, 'v' + id, 's' + id);
       const a = D.a['home.hero'];
       const vi = sc.variants.indexOf(a.v);
-      const truth = sc.truth[device as 'mobile' | 'desktop'];
+      const truth = (phase?.truth ?? sc.truth)[device as 'mobile' | 'desktop'];
       const p = truth[vi];
       const y = r() < p ? 1 : 0;
       conv += y; visits++;
       oracle += Math.max(...truth);
-      const bump = (x: Arm) => { x.n++; x.conv += y; };
-      if (a.h === 'C') { bump(control); expControl += p; continue; }
-      bump(routed); expRouted += p; nRouted++;
-      bump(data.all[vi]);
-      if (by) bump((data.segs[segKey(by, ctx)] ||= sc.variants.map(emptyArm))[vi]);
+      const v = sc.value;
+      const reward = y && v ? v.means[vi] * Math.exp(v.sigma * normal(values) - v.sigma ** 2 / 2) : y;
+      totalValue += reward;
+      const expected = truth.map((q, j) => q * (v?.means[j] ?? 1));
+      expectedValueRegret += Math.max(...expected) - expected[vi];
+      const capped = Math.min(reward, v?.cap ?? Infinity);
+      const bump = (x: Arm) => {
+        x.n++; x.conv += y; x.value += capped; x.value2 += capped * capped;
+      };
+      if (a.h === 'C') { bump(control); continue; }
+      bump(routed); expRouted += p; expDefault += truth[0]; nRouted++;
+      bump(today.all[vi]);
+      if (by) bump((today.segs[segKey(by, ctx)] ||= sc.variants.map(emptyArm))[vi]);
     }
-    if (strategy !== 'ab') S.alloc = trainSlot(data, { seed: seed + day, draws: 2000 }).alloc;
+    const mature = pending.get(day);
+    if (!mature) continue;
+    pending.delete(day);
+    merge(data.all, mature.all);
+    for (const [segment, arms] of Object.entries(mature.segs)) merge(data.segs[segment] ||= sc.variants.map(emptyArm), arms);
+    if (strategy !== 'ab') S.alloc = trainSlot(data, { seed: seed + day, draws: 2000, valued: !!sc.value }).alloc;
   }
   const cr = control.conv / control.n, rr = routed.conv / routed.n;
-  const defRate = sc.mobileShare * sc.truth.mobile[0] + (1 - sc.mobileShare) * sc.truth.desktop[0];
+  const pendingRouted = nRouted - data.all.reduce((sum, a) => sum + a.n, 0);
   return {
-    strategy, conversions: conv, visits, oracle: Math.round(oracle), regret: Math.round(oracle - conv),
+    strategy, conversions: conv, visits, totalValue, expectedValueRegret, pendingRouted, oracle: Math.round(oracle), regret: Math.round(oracle - conv),
     finalAlloc: S.alloc || {}, controlRate: cr, routedRate: rr, measuredLift: rr / cr - 1,
-    trueLift: expRouted / nRouted / defRate - 1,
+    trueLift: expRouted / expDefault - 1,
   };
 }
 
@@ -88,5 +121,20 @@ export const SCENARIOS: Scenario[] = [
     variants: ['default', 'b'],
     truth: { mobile: [0.04, 0.04], desktop: [0.04, 0.04] },
     mobileShare: 0.5, days: 30, visitsPerDay: 2000,
+  },
+  {
+    name: 'traffic shift and winner reversal',
+    variants: ['default', 'b'],
+    truth: { mobile: [0.04, 0.06], desktop: [0.04, 0.06] },
+    mobileShare: 0.2, days: 30, visitsPerDay: 1000,
+    shift: { day: 15, mobileShare: 0.8, visitsPerDay: 3000,
+      truth: { mobile: [0.07, 0.035], desktop: [0.04, 0.06] } },
+  },
+  {
+    name: 'delayed purchases with large outliers',
+    variants: ['default', 'b'],
+    truth: { mobile: [0.05, 0.04], desktop: [0.05, 0.04] },
+    mobileShare: 0.5, days: 30, visitsPerDay: 2000,
+    delayDays: 4, value: { means: [60, 150], sigma: 1.5, cap: 1000 },
   },
 ];

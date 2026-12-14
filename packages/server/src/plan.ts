@@ -31,6 +31,7 @@ export function plan(report: any, config: Config, meta: Meta, now = Date.now()):
   const out: Recommendation[] = [];
   const push = (r: Omit<Recommendation, 'id'>) => out.push({ id: `${r.type}:${r.page}/${r.slot ?? ''}${r.variant ? ':' + r.variant : ''}`, ...r });
 
+  const blocked = report?.blocked?.length || report?.gaps?.some((g: any) => g.to_ts >= now - 3 * 3600e3);
   for (const g of report?.gaps || []) {
     if (g.to_ts >= now - 3 * 3600e3) {
       push({ type: 'fix', priority: 1, page: '*', title: `Conversions "${g.event}" stopped arriving`, why: `${g.reason} since ${g.from}. Visits in the gap are excluded from learning.`, auto: false, command: 'switchman doctor' });
@@ -48,11 +49,24 @@ export function plan(report: any, config: Config, meta: Meta, now = Date.now()):
       const leader = meta.leaders?.[key];
       let promoted = false;
 
+      const original = config.pages[pk]?.slots[sk]?.original;
+      const fallback = live.find(a => a.markupDefault && a.label !== 'guarded');
+      const reversal = !blocked && !p.objective?.value && !def?.markupDefault && fallback?.recent &&
+        Math.min(...fallback.recent.n) >= 300 && fallback.recent.pBetter >= 0.995;
+      if (reversal) {
+        promoted = true;
+        push({ type: 'promote', priority: 1, page: pk, slot: sk, variant: fallback.variant,
+          title: `Restore "${fallback.variant}" in ${pk}/${sk}`, auto: !!ap.rollback,
+          why: 'The promoted default has fallen behind the markup default on recent randomised traffic.',
+          command: `switchman act promote ${pk}/${sk}:${fallback.variant}` });
+      }
       for (const a of live) {
+        if (blocked || promoted || a.label === 'guarded' || !leader || leader.v !== a.variant) continue;
         const held = leader && leader.v === a.variant ? (now - leader.since) / DAY : 0;
         // The randomised slice is small; it can veto (points the other way on enough data) but not demand.
-        const measuredOk = !a.measured || Math.min(...a.measured.n) < 300 || a.measured.pBetter >= 0.5;
+        const measuredOk = p.objective?.value ? a.vpv > def?.vpv && a.value > 0 : !a.measured || Math.min(...a.measured.n) < 300 || a.measured.pBetter >= 0.5;
         // The bandit starves a losing default of traffic, so bound it by visits rather than conversions.
+        if (!p.objective?.value && a.recent && Math.min(...a.recent.n) >= 300 && a.recent.pBetter < 0.05) continue;
         if (a.pbest >= conf && a.conv >= minConv && def && def.n >= 200 && held >= minDays && measuredOk) {
           promoted = true;
           push({
@@ -65,9 +79,10 @@ export function plan(report: any, config: Config, meta: Meta, now = Date.now()):
         }
       }
       for (const a of live) {
+        if (config.holdout && original === a.variant) continue;
         if ((a.pbest < 0.01 && a.n >= 500 && a.signal >= 50) || a.label === 'guarded') {
           push({
-            type: 'retire', priority: 2, page: pk, slot: sk, variant: a.variant, auto: !!ap.retire && !promoted,
+            type: 'retire', priority: 2, page: pk, slot: sk, variant: a.variant, auto: !blocked && !!ap.retire && !promoted,
             title: `Retire "${a.variant}" in ${pk}/${sk}`,
             why: a.label === 'guarded' ? `It hurts a guardrail: ${Object.keys(a.guardrails).join(', ')}` : `P(best) ${pct(a.pbest)} after ${a.n} visits (${pct(a.rate)} vs default ${pct(def?.rate ?? 0)})`,
             command: `switchman act retire ${pk}/${sk}:${a.variant}`,

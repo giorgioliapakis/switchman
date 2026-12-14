@@ -28,10 +28,13 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./dist/sm.min.js": "./dist/sm.min.js"
+    "./dist/sm.min.js": "./dist/sm.min.js",
+    "./signals": "./src/signals.ts"
   },
   "files": [
-    "dist/sm.min.js"
+    "dist/sm.min.js",
+    "dist/signals.js",
+    "dist/signals.d.ts"
   ],
   "scripts": {
     "build": "node build.mjs",
@@ -44,7 +47,8 @@
     "access": "public",
     "exports": {
       "./dist/sm.min.js": "./dist/sm.min.js",
-      "./sm.min.js": "./dist/sm.min.js"
+      "./sm.min.js": "./dist/sm.min.js",
+      "./signals": { "types": "./dist/signals.d.ts", "default": "./dist/signals.js" }
     },
     "unpkg": "./dist/sm.min.js",
     "jsdelivr": "./dist/sm.min.js"

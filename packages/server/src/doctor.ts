@@ -53,9 +53,14 @@ export async function doctor(store: Store, site: string, now = Date.now()): Prom
       ? { id: 'D07', level: 'error', message: `control is ${(cs.control / cs.visitors * 100).toFixed(1)}% of visitors (expected ${(policy.control * 100).toFixed(0)}%): sample ratio mismatch`, fix: 'something drops or duplicates visits for one group (caching personalised HTML? a redirect? a consent tool?)' }
       : { id: 'D07', level: 'ok', message: `control share ${(cs.control / cs.visitors * 100).toFixed(1)}% (expected ${(policy.control * 100).toFixed(0)}%)` });
   }
+  if (policy.holdout && cs.visitors >= 500) {
+    const [row] = await store.sql.all<{ n:number }>("SELECT COUNT(DISTINCT vid) AS n FROM exposures WHERE site=? AND ts>=? AND how='H'", [site, now - 7*864e5]);
+    const result = chiSquare([row.n, cs.visitors-row.n], [policy.holdout, 1-policy.holdout]);
+    if (result.mismatch) out.push({ id:'D10', level:'error', message:'Original holdout sample ratio mismatch', fix:'Verify eligibility and deployment of the original on each route.' });
+  }
   const splits = await store.splits(site, now - 7 * 864e5);
   for (const [pk, p] of Object.entries(policy.pages)) for (const [sk, S] of Object.entries(p.slots)) {
-    if (!S.fixed) continue;
+    if (!S.fixed || S.rules) continue;
     const live = S.variants.map((v, i) => ({ v, w: S.weights?.[i] ?? 1 })).filter((x) => !S.off?.includes(x.v) && x.w > 0);
     const obs = live.map((x) => splits.filter((r) => r.page === pk && r.slot === sk && r.how === 'F' && r.variant === x.v).reduce((a, r) => a + r.n, 0));
     if (obs.reduce((a, b) => a + b, 0) < 300) continue;

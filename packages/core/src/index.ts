@@ -9,3 +9,5 @@ export * from './decide.ts';
 export * from './stats.ts';
 export * from './train.ts';
 export * from './config.ts';
+export * from './opportunities.ts';
+export * from './replay.ts';

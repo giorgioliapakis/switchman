@@ -40,7 +40,11 @@ function cookies(h: string | null): Record<string, string> {
   const out: Record<string, string> = {};
   for (const p of (h || '').split(/;\s*/)) {
     const i = p.indexOf('=');
-    if (i > 0) out[p.slice(0, i)] = decodeURIComponent(p.slice(i + 1));
+    if (i > 0) {
+      const value = p.slice(i + 1);
+      try { out[p.slice(0, i)] = decodeURIComponent(value); }
+      catch { out[p.slice(0, i)] = value; }
+    }
   }
   return out;
 }
@@ -53,24 +57,34 @@ export function createEdge(o: EdgeOptions) {
   let cache: { at: number; p: Policy | null } | null = null;
   let inflight: Promise<Policy | null> | null = null;
 
-  async function load(): Promise<Policy | null> {
+  async function load(signal: AbortSignal): Promise<Policy | null> {
     if (o.policy) return o.policy();
-    const r = await f(`${o.collector}/v1/w/${o.site}`);
+    const r = await f(`${o.collector}/v1/w/${o.site}`, { signal, cache: 'no-store' });
     return r.ok ? ((await r.json()) as Policy) : null;
   }
 
-  /** Stale-while-revalidate policy cache; never blocks longer than timeoutMs. */
-  async function policy(): Promise<Policy | null> {
-    const fresh = cache && Date.now() - cache.at < ttl;
-    if (!fresh && !inflight) {
-      inflight = load()
-        .then((p) => { cache = { at: Date.now(), p: p ?? cache?.p ?? null }; return cache.p; })
-        .catch(() => cache?.p ?? null)
-        .finally(() => { inflight = null; });
-    }
-    if (cache) return cache.p;
-    const t = new Promise<null>((r) => setTimeout(() => r(null), o.timeoutMs ?? 300));
-    return Promise.race([inflight!, t]);
+  // A failed or timed out refresh must never extend an old policy's lifetime.
+  // A custom loader can ignore abort, so race its result and only cache the winner.
+  function policy(): Promise<Policy | null> {
+    if (cache && Date.now() - cache.at < ttl) return Promise.resolve(cache.p);
+    if (inflight) return inflight;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => {
+        resolve(null);
+        controller.abort();
+      }, o.timeoutMs ?? 300);
+    });
+    inflight = Promise.race([load(controller.signal), timeout])
+      .then(p => {
+        if (!p || p.site !== o.site || !p.pages) return null;
+        cache = { at: Date.now(), p };
+        return p;
+      })
+      .catch(() => null)
+      .finally(() => { clearTimeout(timer); inflight = null; });
+    return inflight;
   }
 
   /** Decide for a request. Returns null when the page isn't routed (pass through untouched). */
@@ -78,11 +92,12 @@ export function createEdge(o: EdgeOptions) {
     if (req.method !== 'GET') return null;
     const ua = req.headers.get('user-agent') || '';
     if (BOT.test(ua)) return null;
+    const url = new URL(req.url);
+    if (url.searchParams.get('sm')) return null;
     const P = await policy();
     if (!P || P.off) return null;
-    const url = new URL(req.url);
     const page = matchPage(P, url.pathname);
-    if (!page || url.searchParams.get('sm')) return null;
+    if (!page) return null;
     const c = cookies(req.headers.get('cookie'));
     const vid = c.sm_vid || rid();
     let [visit, start, arrival] = (c.sm_vis || '').split('~');

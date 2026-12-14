@@ -62,7 +62,7 @@ describe('switchman CLI', () => {
     expect(cli(['validate', '--html', 'public'], dir)).toMatchObject({ code: 0 });
     expect(cli(['build', 'public'], dir).out).toContain('stamped 1 page');
     const out = readFileSync(join(dir, 'public/index.html'), 'utf8');
-    expect(out).toContain('src="http://localhost:8787/v1/s/acme.js"');
+    expect(out).toContain('src="http://127.0.0.1:8787/v1/s/acme.js"');
     expect(out).toContain('hidden data-nosnippet');
   }, 30_000);
 

@@ -18,7 +18,7 @@ const P = (...p) => join(root, 'packages', ...p);
 const PACKAGES = {
   core: { entries: ['index.ts'], platform: 'neutral' },
   edge: { entries: ['index.ts', 'next.ts', 'worker.ts'], platform: 'neutral' },
-  server: { entries: ['index.ts', 'sources/index.ts', 'node.ts'], bin: ['node.ts'], platform: 'node' },
+  server: { entries: ['index.ts', 'sources/index.ts', 'sqlite.ts', 'training-worker.ts', 'node.ts'], bin: ['node.ts'], platform: 'node' },
   cli: { entries: ['index.ts'], bin: ['index.ts'], platform: 'node' },
   'create-switchman': { entries: ['index.ts'], bin: ['index.ts'], platform: 'node' },
 };
@@ -30,6 +30,8 @@ execFileSync('node', ['build.mjs', '--size'], { cwd: P('runtime'), stdio: 'inher
 const dts = join(root, '.build', 'dts');
 rmSync(dts, { recursive: true, force: true });
 execFileSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { cwd: root, stdio: 'inherit' });
+
+cpSync(join(dts, 'packages/runtime/src/signals.d.ts'), P('runtime', 'dist', 'signals.d.ts'));
 
 const walk = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
 

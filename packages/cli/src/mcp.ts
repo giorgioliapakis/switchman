@@ -5,7 +5,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import type { Config } from '@switchman/core';
+import { explain, simulate } from './analysis.ts';
+import { opportunities, type Config } from '@switchman/core';
 import { client, type Client } from './client.ts';
 import { brief } from './brief.ts';
 import type { VariantContent } from './content.ts';
@@ -15,6 +16,38 @@ const text = (x: unknown) => ({ content: [{ type: 'text' as const, text: typeof 
 export function createMcpServer(o: { api: Client; config: () => Config; content: () => VariantContent[]; allowAct: boolean }) {
   const server = new McpServer({ name: 'switchman', version: '0.2.0' });
   const ro = { readOnlyHint: true, openWorldHint: false };
+
+  const horizon = { days: z.number().int().min(1).max(3650).optional(), effect: z.number().positive().max(100).optional() };
+  const context = z.record(z.string(), z.string()).optional();
+
+  server.registerTool('switchman_opportunities', {
+    title: 'Rank slots', annotations: ro,
+    description: 'Rank slots by mature routed visits without a conversion. Includes ordered page funnel when configured. Secondary outcomes are separate rates. Effect is a relative fraction.',
+    inputSchema: horizon,
+  }, async (input) => text(opportunities(await o.api.report(), input)));
+
+  server.registerTool('switchman_simulate', {
+    title: 'Plan a test', annotations: ro,
+    description: 'Project routing for synthetic visitors. Estimate detectable relative conversion lift, variant count and duration under equal splits. Default effect 0.2 over 28 days.',
+    inputSchema: { page: z.string(), slot: z.string(), context, ...horizon },
+  }, async (input) => {
+    const [policy, report] = await Promise.all([o.api.policy(), o.api.report()]);
+    return text(simulate(policy, report, input.page, input.slot, input, input.context));
+  });
+
+  server.registerTool('switchman_explain', {
+    title: 'Explain routing', annotations: ro,
+    description: 'Replay the current policy for these IDs and dimensions. Optional cookie is only the sm_as value. Excludes preview, bot and consent overrides.',
+    inputSchema: { page: z.string(), vid: z.string().min(1), visit: z.string().min(1), context, cookie: z.string().optional() },
+  }, async (i) => text(explain(await o.api.policy(), i.page, i.vid, i.visit, i.context, i.cookie)));
+
+  server.registerTool('switchman_verify', {
+    title: 'Verify attribution', annotations: ro,
+    description: 'Run an isolated local browser against generated markup for this config. Verify exposure, identity and account attribution in memory. Use CLI verify <URL> for installed markup.',
+  }, async () => {
+    const { verify } = await import('./verify.ts');
+    return text(await verify(o.config()));
+  });
 
   server.registerTool('switchman_status', {
     title: 'Status', annotations: ro,

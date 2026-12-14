@@ -29,3 +29,23 @@ describe('simulation: the bandit earns its keep', () => {
     expect(Math.abs(mean)).toBeLessThan(0.06);
   });
 });
+
+describe('changes in traffic and delayed feedback', () => {
+  it('counts both phases and replays the same visitors for a given seed', () => {
+    const sc = SCENARIOS[3];
+    const r = simulate(sc, 'contextual', 1);
+    expect(r.visits).toBe(60000);
+    expect(simulate(sc, 'contextual', 1)).toEqual(r);
+    expect(r.finalAlloc['device=desktop'][1]).toBeGreaterThan(0.8);
+  });
+  it('keeps unobserved visits out of training even when they eventually convert', () => {
+    const sc = { ...SCENARIOS[4], days: 4 };
+    const r = simulate(sc, 'bandit', 1);
+    expect(r.finalAlloc).toEqual({});
+    expect(r.pendingRouted).toBeGreaterThan(6000);
+    expect(r.conversions).toBeGreaterThan(0);
+    const full = simulate(SCENARIOS[4], 'bandit', 1);
+    expect(full.finalAlloc['*'][1]).toBeGreaterThan(0.8);
+    expect(full.expectedValueRegret).toBeLessThan(simulate(SCENARIOS[4], 'ab', 1).expectedValueRegret);
+  });
+});

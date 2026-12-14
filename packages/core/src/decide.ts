@@ -30,7 +30,9 @@ export const inControl = (P: Policy, vid: string): boolean => unit(`${vid}|ctl|$
 export function decide(
   P: Policy, page: string, ctx: Ctx, vid: string, visit: string, prev: Record<string, Assign> = {},
 ): Decision {
-  const control = inControl(P, vid);
+  const bucket = unit(`${vid}|ctl|${P.site}`);
+  const control = bucket < P.control;
+  const original = !control && bucket < P.control + (P.holdout || 0);
   const a: Record<string, Assign> = {};
   const slots = P.pages[page]?.slots || {};
   for (const s in slots) {
@@ -38,9 +40,10 @@ export function decide(
     const key = `${page}.${s}`;
     const vs = S.variants;
     const p = prev[key];
-    if (p && vs.includes(p.v) && !S.off?.includes(p.v) && (p.h === 'C') === control && (p.h !== 'C' || p.v === (S.d || vs[0]))) { a[key] = p; continue; }
+    if (!original && p && p.h !== 'H' && vs.includes(p.v) && !S.off?.includes(p.v) && (p.h === 'C') === control && (p.h !== 'C' || p.v === (S.d || vs[0]))) { a[key] = p; continue; }
     const def = S.d && vs.includes(S.d) ? S.d : vs[0];
     if (!matches(S.only, ctx, P.audiences)) { a[key] = { v: def, h: 'D' }; continue; }
+    if (original && S.original) { a[key] = { v: S.original, h: 'H' }; continue; }
     if (control) { a[key] = { v: def, h: 'C' }; continue; }
     const ok = vs.map((v) => (v === def || matches(S.rules?.[v], ctx, P.audiences)) && !S.off?.includes(v));
     if (!ok.some(Boolean)) { a[key] = { v: def, h: 'D' }; continue; }
@@ -55,5 +58,5 @@ export function decide(
     }
     a[key] = r;
   }
-  return { page, control, a };
+  return { page, control: control || original, a };
 }

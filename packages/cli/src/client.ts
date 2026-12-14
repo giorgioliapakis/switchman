@@ -18,6 +18,11 @@ export function client(o: ClientOptions) {
   const s = `/v1/sites/${o.site}`;
   const post = (p: string, body?: unknown) => call(s + p, { method: 'POST', body: JSON.stringify(body ?? {}) });
   return {
+    policy: async () => {
+      const r = await f(base + '/v1/w/' + o.site, { cache: 'no-store' });
+      if (!r.ok) throw new ApiError(r.status, await r.json().catch(() => ({})));
+      return r.json();
+    },
     push: (config: unknown) => call(s, { method: 'PUT', body: JSON.stringify(config) }),
     versions: (v: Record<string, string>) => call(s + '/versions', { method: 'PUT', body: JSON.stringify(v) }),
     train: () => post('/train'),
