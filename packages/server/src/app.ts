@@ -1,14 +1,17 @@
+import { shopifyPaid } from './sources/shopify.ts';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { KEY_RE, compilePolicy, validateConfig, type Config, type LiveState, type Policy } from '@switchman/core';
+import { decide, pageEvents, pageObjective, parseWindow, KEY_RE, compilePolicy, validateConfig, type Config, type LiveState, type Policy } from '@switchman/core';
 import { Store, type Conversion, type Exposure } from './store.ts';
 import { trainSite, type OutcomeSource } from './training.ts';
+import { attribution } from './diagnostics.ts';
 import { dashboard } from './dashboard.ts';
 import { ActError, applyAct, drift, type Act, type Meta } from './ops.ts';
 import { plan } from './plan.ts';
 import { doctor } from './doctor.ts';
 import { recordLearning } from './learn.ts';
 import { envFor, sourceFromConfig, type Env } from './sources/wire.ts';
+import { settle } from './settle.ts';
 import { handleStripeWebhook, StripeSignatureError } from './sources/stripe.ts';
 
 export interface AppOptions {
@@ -17,6 +20,7 @@ export interface AppOptions {
   adminKey: string;
   /** Minified browser runtime (packages/runtime/dist/sm.min.js). */
   runtimeJs: string;
+  train?: (site: string, now: number) => ReturnType<typeof trainSite>;
   /** Public origin of this collector, used in the served script. Defaults to the request origin. */
   publicUrl?: string;
   now?: () => number;
@@ -55,15 +59,18 @@ export function createApp(o: AppOptions) {
   const train = async (site: string) => {
     const row = await store.site(site);
     const cfg: Config = JSON.parse(row!.config);
-    const r = await trainSite(store, site, now(), { source: sourceFor?.(site, cfg) });
+    const r = o.train ? await o.train(site, now()) : await trainSite(store, site, now(), { source: sourceFor?.(site, cfg) });
     invalidate(site);
     return r;
   };
 
-  const isAdmin = (h?: string) => h === `Bearer ${o.adminKey}`;
+  // Site keys use the exact site ID. Normalising names here could merge unrelated tenants.
+  const authorised = (site: string, key?: string) => !!key && (key === o.adminKey ||
+    (KEY_RE.test(site) && key === o.env?.['SWITCHMAN_SITE_KEY__' + site]));
+  const isAdmin = (site: string, h?: string) => h?.startsWith('Bearer ') && authorised(site, h.slice(7));
   const admin = new Hono<{ Variables: { row: NonNullable<Awaited<ReturnType<Store['site']>>> } }>();
-  admin.use('*', async (c, next) => {
-    if (!isAdmin(c.req.header('authorization'))) return c.json({ error: 'unauthorized' }, 401);
+  admin.use('/:site/*', async (c, next) => {
+    if (!isAdmin(c.req.param('site')!, c.req.header('authorization'))) return c.json({ error: 'unauthorized' }, 401);
     await next();
   });
 
@@ -74,17 +81,17 @@ export function createApp(o: AppOptions) {
     const site = c.req.param('file').replace(/\.js$/, '');
     const p = KEY_RE.test(site) ? await policy(site) : null;
     c.header('content-type', 'application/javascript; charset=utf-8');
-    c.header('cache-control', 'public, max-age=60, stale-while-revalidate=86400, stale-if-error=604800');
+    c.header('cache-control', 'public, max-age=60, must-revalidate');
     c.header('access-control-allow-origin', '*');
     // Unknown site: a harmless no-op so a misconfigured page still renders its defaults.
     if (!p) return c.body('/* switchman: unknown site */');
     const origin = o.publicUrl || new URL(c.req.url).origin;
-    return c.body(`${o.runtimeJs}\nSwitchman.init(${JSON.stringify(p)},${JSON.stringify({ e: origin })});`);
+    return c.body(`${o.runtimeJs}\nSwitchman.init(${JSON.stringify(p)},${JSON.stringify({ e: origin, expires: Date.now() + 120000 })});`);
   });
 
   app.get('/v1/w/:site', async (c) => {
     const p = await policy(c.req.param('site'));
-    c.header('cache-control', 'public, max-age=60, stale-while-revalidate=86400');
+    c.header('cache-control', 'public, max-age=60, must-revalidate');
     c.header('access-control-allow-origin', '*');
     return p ? c.json(p) : c.json({ error: 'unknown site' }, 404);
   });
@@ -97,6 +104,7 @@ export function createApp(o: AppOptions) {
     if (!site || !vid || !visit || !Array.isArray(b.ev)) return c.body(null, 400);
     const p = await policy(site);
     if (!p) return c.body(null, 404);
+    if (p.off) return c.body(null, 204);
     const t = now();
     // Country from the edge in front of the collector (Cloudflare / Vercel); never the IP itself.
     const country = (c.req.header('cf-ipcountry') || c.req.header('x-vercel-ip-country') || '').toUpperCase();
@@ -104,12 +112,14 @@ export function createApp(o: AppOptions) {
     for (const e of b.ev.slice(0, MAX_EVENTS)) {
       if (e?.t === 'x') {
         const S = p.pages[e.page]?.slots[e.slot];
-        if (!S || !S.variants.includes(e.v) || !/^[CFEBU]$/.test(e.h)) continue;
+        if (!S || !S.variants.includes(e.v) || !/^[HCFEBU]$/.test(e.h)) continue;
+        if (e.h === 'H' && (!p.holdout || S.original !== e.v)) continue;
         const ctx: Record<string, string> = {};
         for (const [k, v] of Object.entries(e.ctx || {})) if (str(k, 32) && str(v, 64)) ctx[k] = v as string;
         if ((!ctx.country || ctx.country === 'none') && /^[A-Z]{2}$/.test(country) && country !== 'XX' && country !== 'T1') ctx.country = country;
         xs.push({ vid, visit, page: e.page, slot: e.slot, variant: e.v, how: e.h, ctx: JSON.stringify(ctx), pv: Number(b.pv) || 0, ts: t, ver: str(e.ver, 40) });
       } else if (e?.t === 'c' && str(e.event)) {
+        if (typeof e.id === 'string' && /^(stripe|shopify):/.test(e.id)) continue;
         cs.push({ id: str(e.id) || rid(), vid, event: e.event, value: Number.isFinite(e.value) ? e.value : null, src: 'browser', ts: t });
       } else if (e?.t === 'i' && str(e.account, 128)) {
         await store.identify(site, vid, e.account, t);
@@ -134,13 +144,15 @@ export function createApp(o: AppOptions) {
       const vid = str(e.vid) || (await store.vidFor(site, account!)) || `acct:${account}`;
       cs.push({
         id: str(e.id, 128) || rid(), vid, account, event: e.event,
-        value: Number.isFinite(e.value) ? e.value : null, src: 'server',
+        value: Number.isFinite(e.value) ? e.value - (Number.isFinite(e.cost) ? e.cost : 0) : null, src: 'server',
         ts: Number.isFinite(e.ts) ? e.ts : now(),
       });
     }
     await store.addConversions(site, cs);
     return c.json({ accepted: cs.length });
   });
+
+  app.post('/v1/sites/:site/connectors/shopify', c => shopifyPaid(c.req.raw, store, c.req.param('site'), o.env || {}));
 
   // Optional Stripe connector: paid events become trusted server-side conversions.
   app.post('/v1/sites/:site/connectors/stripe', async (c) => {
@@ -161,23 +173,40 @@ export function createApp(o: AppOptions) {
       throw e;
     }
     const cs: Conversion[] = [];
+    const currency = r.refund?.currency ?? r.conversions[0]?.currency ?? '';
+    if (opts.currency && currency && currency !== opts.currency) return c.json({ accepted: 0, ignored: 'different currency' });
+    if (r.refund) await settle(store, site, r.refund.payment, currency, r.refund.amount);
     for (const x of r.conversions) {
       const vid = x.vid || (x.account && (await store.vidFor(site, x.account))) || `acct:${x.account}`;
-      cs.push({ id: `stripe:${x.id}`, vid, account: x.account, event: x.event, value: x.value, src: 'server', ts: x.ts });
+      const sale: Conversion = { id: `stripe:${r.payment ?? x.id}`, vid, account: x.account, event: x.event, value: x.value, src: 'server', ts: x.ts };
+      if (r.payment) await settle(store, site, r.payment, currency, 0, sale, x.id);
+      else cs.push(sale);
     }
     if (cs.length) await store.addConversions(site, cs);
-    return c.json({ accepted: cs.length, ignored: r.ignored });
+    return c.json({ accepted: r.refund ? 1 : r.conversions.length, ignored: r.ignored });
   });
 
   // ---- Admin ----
   app.put('/v1/sites/:site', async (c) => {
-    if (!isAdmin(c.req.header('authorization'))) return c.json({ error: 'unauthorized' }, 401);
+    if (!isAdmin(c.req.param('site')!, c.req.header('authorization'))) return c.json({ error: 'unauthorized' }, 401);
     const config = (await c.req.json().catch(() => null)) as Config | null;
     const errors = config ? validateConfig(config) : ['body must be JSON'];
     if (config && config.site !== c.req.param('site')) errors.push('config.site must match the URL');
     if (errors.length) return c.json({ errors }, 400);
     const prev = await store.site(config!.site);
+    if (c.req.header('authorization') !== 'Bearer ' + o.adminKey &&
+        JSON.stringify(config!.source) !== JSON.stringify(prev ? JSON.parse(prev.config).source : undefined))
+      return c.json({ errors: ['Only the collector owner can configure a data source'] }, 403);
     const state: LiveState = prev ? JSON.parse(prev.state || '{}') : {};
+    if (config!.holdout) {
+      const old: Config | undefined = prev && JSON.parse(prev.config);
+      for (const [page, p] of Object.entries(config!.pages)) for (const [slot, s] of Object.entries(p.slots)) {
+        const k = page + '.' + slot;
+        const original = old?.holdout && old.pages[page]?.slots[slot]?.original;
+        if ((original && original !== s.original) || state.paused?.[k]?.includes(s.original!) || state.retired?.[k]?.includes(s.original!))
+          return c.json({ errors: ['Holdout original must remain unchanged and active'] }, 400);
+      }
+    }
     const pol = compilePolicy(config!, prev ? JSON.parse(prev.policy) : undefined, state);
     const secret = prev?.secret || 'ocs_' + rid();
     await store.putSite({ site: config!.site, config: JSON.stringify(config), policy: JSON.stringify(pol), secret });
@@ -223,6 +252,12 @@ export function createApp(o: AppOptions) {
     if (!b || typeof b !== 'object') return c.json({ error: 'body must be an object' }, 400);
     const state: LiveState = JSON.parse(row.state || '{}');
     state.versions = { ...(state.versions || {}) };
+    const current: Config = JSON.parse(row.config);
+    if (current.holdout) for (const [page, p] of Object.entries(current.pages)) for (const [slot, s] of Object.entries(p.slots)) {
+      const k = [page, slot, s.original].join('.');
+      if (state.versions[k] && b[k] && state.versions[k] !== b[k])
+        return c.json({ error: 'The original holdout content must stay unchanged' }, 400);
+    }
     let changed = 0;
     for (const [k, v] of Object.entries(b)) if (/^[\w-]+\.[\w-]+\.[\w-]+$/.test(k) && str(v, 40) && state.versions[k] !== v) { state.versions[k] = v as string; changed++; }
     if (changed) {
@@ -243,8 +278,8 @@ export function createApp(o: AppOptions) {
     if (!act?.action) return c.json({ error: 'body needs action' }, 400);
     const actor = c.req.header('x-switchman-actor') || 'api';
     try {
-      const learning = await recordLearning(store, ctx.row.site, ctx.report, ctx.config, act, now(), actor);
       const r = await applyAct(store, ctx.row.site, act, now(), actor);
+      const learning = await recordLearning(store, ctx.row.site, ctx.report, ctx.config, act, now(), actor);
       invalidate(ctx.row.site);
       return c.json({ version: r.policy.version, reason: r.reason, state: r.state, learning });
     } catch (e) {
@@ -258,21 +293,36 @@ export function createApp(o: AppOptions) {
     return c.json(rows.map((r) => ({ version: r.version, at: new Date(r.at).toISOString(), actor: r.actor, reason: r.reason })));
   });
 
+  async function addAttribution(ctx: NonNullable<Awaited<ReturnType<typeof load>>>) {
+    const { report, config, row } = ctx;
+    if (config.source?.type === 'posthog') return;
+    const until = now();
+    for (const [page, p] of Object.entries<any>(report?.pages ?? {})) {
+      if (p.objective.value && config.pages[page]) p.attribution = await attribution(store, row.site, page, pageEvents(config, page),
+        until - (config.lookback_days ?? 30) * 864e5, until, parseWindow(pageObjective(config, page).window));
+    }
+  }
+
   admin.get('/:site/report', async (c) => {
     const ctx = await load(c);
     if (!ctx) return c.json({ error: 'unknown site' }, 404);
+    await addAttribution(ctx);
     return c.json({ ...(ctx.report || {}), totals: await store.counts(ctx.row.site) });
   });
 
   admin.get('/:site/plan', async (c) => {
     const ctx = await load(c);
     if (!ctx) return c.json({ error: 'unknown site' }, 404);
-    return c.json({ generatedAt: new Date(now()).toISOString(), autopilot: ctx.config.autopilot || {}, recommendations: plan(ctx.report, ctx.config, ctx.meta, now()) });
+    const blocked = await blockers(store, ctx.row.site, ctx.report, now());
+    if (ctx.report) ctx.report.blocked = blocked;
+    return c.json({ blocked, generatedAt: new Date(now()).toISOString(), autopilot: ctx.config.autopilot || {}, recommendations: plan(ctx.report, ctx.config, ctx.meta, now()) });
   });
 
   admin.post('/:site/autopilot', async (c) => {
     if (!(await store.site(site(c)))) return c.json({ error: 'unknown site' }, 404);
-    return c.json(await runAutopilot(store, site(c), now(), true));
+    const result = await runAutopilot(store, site(c), now(), true);
+    invalidate(site(c));
+    return c.json(result);
   });
 
   admin.get('/:site/doctor', async (c) => c.json(await doctor(store, site(c), now())));
@@ -298,7 +348,9 @@ export function createApp(o: AppOptions) {
     const ctx = await load(c);
     if (!ctx) return c.json({ error: 'unknown site' }, 404);
     const r = ctx.report || { pages: {} };
+    r.blocked = await blockers(store, ctx.row.site, r, now());
     const pages = Object.fromEntries(Object.entries<any>(r.pages).map(([pk, p]) => [pk, {
+      valueGain: p.valueGain, permanent: p.permanent,
       gain: { lift: p.lift.lift, lo: p.lift.lo, hi: p.lift.hi, pBetter: p.lift.pBetter, extra: p.lift.extra, since: p.era?.start },
       slots: Object.fromEntries(Object.entries<any>(p.slots).map(([sk, s]) => [sk, {
         mode: s.mode, leader: s.leader, splits: s.splits,
@@ -314,18 +366,45 @@ export function createApp(o: AppOptions) {
 
   app.route('/v1/sites', admin);
 
-  app.get('/dash/:site', async (c) => {
-    const key = c.req.query('key');
-    if (key !== o.adminKey) return c.text('add ?key=<admin key>', 401);
-    const row = await store.site(c.req.param('site'));
-    if (!row) return c.text('unknown site', 404);
-    const report = row.report ? JSON.parse(row.report) : null;
-    const recs = report ? plan(report, JSON.parse(row.config), JSON.parse(row.meta || '{}'), now()) : [];
-    return c.html(dashboard(report, await store.counts(row.site), row.site, recs));
+  app.get('/dash-search.js', c => c.body(`document.querySelector('#search')?.addEventListener('input', e => {
+    for (const row of document.querySelectorAll('#learnings p')) row.hidden = !row.textContent.toLowerCase().includes(e.target.value.toLowerCase());
+  });`, 200, { 'content-type': 'application/javascript' }));
+
+  app.on(['GET', 'POST'], '/dash/:site', async (c) => {
+    const site = c.req.param('site')!;
+    c.header('cache-control', 'private, no-store');
+    c.header('referrer-policy', 'no-referrer');
+    c.header('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+    if (!authorised(site, c.req.query('key')) && !isAdmin(site, c.req.header('authorization'))) return c.text('Dashboard key required', 401);
+    const ctx = await load(c);
+    if (!ctx) return c.text('unknown site', 404);
+    await addAttribution(ctx);
+    const { row, config, report, meta } = ctx;
+    const policy: Policy = JSON.parse(row.policy);
+    const health = await doctor(store, site, now());
+    if (report) report.blocked = await blockers(store, site, report, now());
+    const recs = plan(report, config, meta, now());
+    const form = c.req.method === 'POST' ? await c.req.parseBody() : {};
+    const field = (k: string, fallback = '') => str(form[k]) || fallback;
+    const page = field('page', Object.keys(policy.pages)[0]);
+    const input = { page, visitor: field('visitor','demo'), device: field('device','mobile'), country: field('country','AU'), source: field('source','direct') };
+    const choices = policy.off || !Object.hasOwn(policy.pages, page) ? {} :
+      decide(policy, page, input, input.visitor, input.visitor + '-visit').a;
+    return c.html(dashboard(report, await store.counts(site), site, recs, {
+      input, choices, health, history: await store.publications(site), learnings: await store.learnings(site),
+    }));
   });
 
   o.extend?.(app, { store, now, invalidate });
   return app;
+}
+
+async function blockers(store: Store, site: string, report: any, now: number) {
+  const row = await store.site(site);
+  const blocked = (await doctor(store, site, now)).filter(d => d.level === 'error' || d.id === 'D02' || d.id === 'D09');
+  if (!report || !row || report.version !== JSON.parse(row.policy).version)
+    blocked.push({ id: 'stale', level: 'error', message: 'Train the current policy before applying a plan.' });
+  return blocked;
 }
 
 /**
@@ -338,18 +417,21 @@ export async function runAutopilot(store: Store, site: string, now = Date.now(),
   const config: Config = JSON.parse(row.config);
   const report = row.report ? JSON.parse(row.report) : null;
   if (report) { report.state = JSON.parse(row.state || '{}'); report.drift = drift(config, report.state); }
+  const blocked = await blockers(store, site, report, now);
+  if (report) report.blocked = blocked;
   const recs = plan(report, config, JSON.parse(row.meta || '{}'), now);
   const applied: unknown[] = [];
+  if (blocked.length) return { applied, recommendations: recs, blocked };
   const touched = new Set<string>();
   for (const r of recs) {
     if (r.type !== 'promote' && r.type !== 'retire') continue;
     if (!r.auto && !force) continue;
     const k = `${r.page}.${r.slot}`;
-    if (touched.has(k) && r.type === 'retire') continue; // one structural change per slot per pass
+    if (touched.has(k)) continue; // one structural change per slot per pass
     touched.add(k);
     const act: Act = { action: r.type, page: r.page, slot: r.slot, variant: r.variant, note: 'autopilot' };
-    const learning = await recordLearning(store, site, report, config, act, now, 'autopilot');
     await applyAct(store, site, act, now, 'autopilot');
+    const learning = await recordLearning(store, site, report, config, act, now, 'autopilot');
     applied.push({ ...r, learning });
   }
   return { applied, recommendations: recs };
@@ -365,7 +447,7 @@ export async function trainAll(store: Store, now = Date.now(), sourceFor?: AppOp
       const row = await store.site(s);
       const cfg: Config = JSON.parse(row!.config);
       await trainSite(store, s, now, { source: pick?.(s, cfg) });
-      if (cfg.autopilot?.promote || cfg.autopilot?.retire) await runAutopilot(store, s, now);
+      if (cfg.autopilot?.promote || cfg.autopilot?.retire || cfg.autopilot?.rollback) await runAutopilot(store, s, now);
     } catch (e) {
       console.error(`switchman: training ${s} failed:`, e);
     }

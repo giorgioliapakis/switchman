@@ -18,6 +18,7 @@ export interface VariantInfo {
 export interface AutopilotConfig {
   /** Promote a variant automatically once it has clearly won (default false). */
   promote?: boolean;
+  rollback?: boolean;
   /** Retire clear losers automatically (default false). */
   retire?: boolean;
   /** Evidence bar: conversions each side needs (default 100). */
@@ -35,6 +36,7 @@ export interface Config {
   objective: Objective;
   /** Extra events reported per variant; they never steer routing. */
   outcomes?: string[];
+  funnel?: string[];
   /** Outcome events that must not get worse: "up" = higher is better (e.g. purchase), "down" = lower is better (e.g. refund). */
   guardrails?: Record<string, 'up' | 'down'>;
   dimensions?: Record<string, DimensionDef>;
@@ -44,6 +46,7 @@ export interface Config {
   source?: Record<string, unknown>;
   /** Optional connectors (e.g. stripe). Secrets come from env, never from here. */
   connectors?: Record<string, unknown>;
+  holdout?: number;
   control?: number;
   explore?: number;
   visit_days?: number;
@@ -54,6 +57,7 @@ export interface Config {
     /** Page-specific objective (defaults to the site objective). */
     objective?: Objective;
     slots: Record<string, {
+      original?: string;
       variants: string[];
       fixed_share?: number;
       weights?: Record<string, number>;
@@ -93,6 +97,9 @@ export function validateConfig(c: Config): string[] {
   if (!c.objective?.events || objectiveEvents(c).length === 0) e.push('objective.events is required');
   else if (objectiveEvents(c).length > 32) e.push('objective.events: at most 32 events');
   try { parseWindow(c.objective?.window); } catch (x) { e.push((x as Error).message); }
+  num(c.holdout, 0, 0.5, 'holdout');
+  num(c.lookback_days, 1, 3650, 'lookback_days');
+  if ((c.holdout ?? 0) + (c.control ?? 0.1) >= 1) e.push('control and holdout must leave routed traffic');
   num(c.control, 0, 0.5, 'control');
   num(c.explore, 0, 1, 'explore');
   num(c.visit_days, 0.02, 30, 'visit_days');
@@ -102,6 +109,10 @@ export function validateConfig(c: Config): string[] {
     if (dir !== 'up' && dir !== 'down') e.push(`guardrails.${g} must be "up" or "down"`);
     if (!(c.outcomes || []).includes(g)) e.push(`guardrail "${g}" must also be listed in outcomes`);
   }
+  if (c.funnel && (!Array.isArray(c.funnel) || c.funnel.length < 2 || c.funnel.length > 8 ||
+      c.funnel.some(x => typeof x !== 'string' || !x || x.length > 64) || new Set(c.funnel).size !== c.funnel.length))
+    e.push('funnel needs 2 to 8 unique events');
+  if (c.funnel && c.source?.type === 'posthog') e.push('ordered funnel requires collector events');
   if (allEvents.size > 32) e.push('at most 32 events across objective and outcomes');
   const dims = Object.keys(c.dimensions || {});
   if (dims.length > 16) e.push('dimensions: at most 16');
@@ -112,6 +123,8 @@ export function validateConfig(c: Config): string[] {
     if (d?.levels && (!Array.isArray(d.levels) || d.levels.length > 32)) e.push(`dimension "${k}": levels must be a list of at most 32 values`);
   }
   if (c.autopilot) {
+    for (const name of ['promote','retire','rollback'] as const)
+      if (c.autopilot[name] != null && typeof c.autopilot[name] !== 'boolean') e.push(`autopilot.${name} must be a boolean`);
     num(c.autopilot.confidence, 0.5, 0.9999, 'autopilot.confidence');
     num(c.autopilot.min_conversions, 1, 1e9, 'autopilot.min_conversions');
     num(c.autopilot.min_days, 0, 365, 'autopilot.min_days');
@@ -121,7 +134,7 @@ export function validateConfig(c: Config): string[] {
     if (!KEY_RE.test(pk)) e.push(`page "${pk}": key must match ${KEY_RE}`);
     if (!Array.isArray(p.routes) || !p.routes.length) e.push(`page "${pk}": routes is required`);
     if (p.objective) { try { parseWindow(p.objective.window); } catch (x) { e.push(`page "${pk}": ${(x as Error).message}`); } if (!p.objective.events || !evs(p.objective).length) e.push(`page "${pk}": objective.events is required`); }
-    else for (const r of p.routes) if (typeof r !== 'string' || !r.startsWith('/')) e.push(`page "${pk}": route "${r}" must start with /`);
+    if (Array.isArray(p.routes)) for (const r of p.routes) if (typeof r !== 'string' || !r.startsWith('/')) e.push(`page "${pk}": route "${r}" must start with /`);
     for (const [sk, s] of Object.entries(p.slots || {})) {
       const at = `${pk}/${sk}`;
       if (!KEY_RE.test(sk)) e.push(`slot "${at}": key must match ${KEY_RE}`);
@@ -131,6 +144,7 @@ export function validateConfig(c: Config): string[] {
         for (const v of s.variants) if (!KEY_RE.test(v)) e.push(`slot "${at}": variant "${v}" must match ${KEY_RE}`);
         if (s.variants.length > 100) e.push(`slot "${at}": at most 100 variants`);
       }
+      if (c.holdout && (!s.original || !s.variants?.includes(s.original) || s.variant_rules?.[s.original])) e.push(`slot "${at}" requires an unrestricted original variant when holdout is enabled`);
       num(s.fixed_share, 0, 1, `slot "${at}" fixed_share`);
       num(s.floor, 0, 0.5, `slot "${at}" floor`);
       num(s.cap, 0.05, 1, `slot "${at}" cap`);
@@ -158,7 +172,7 @@ export function validateConfig(c: Config): string[] {
   const stripe = (c.connectors as any)?.stripe;
   if (stripe && ('secret' in stripe || 'webhook_secret' in stripe)) e.push('connectors.stripe secrets must not be in the config; set SWITCHMAN_STRIPE_WEBHOOK_SECRET on the collector');
   for (const k of Object.keys(c as object)) {
-    if (!['$schema', 'site', 'collector', 'objective', 'outcomes', 'guardrails', 'dimensions', 'wait_ms', 'autopilot', 'source', 'connectors', 'control', 'explore', 'visit_days', 'lookback_days', 'audiences', 'pages'].includes(k)) {
+    if (!['$schema', 'site', 'collector', 'objective', 'outcomes', 'funnel', 'guardrails', 'dimensions', 'wait_ms', 'autopilot', 'source', 'connectors', 'holdout', 'control', 'explore', 'visit_days', 'lookback_days', 'audiences', 'pages'].includes(k)) {
       e.push(`unknown field "${k}"`);
     }
   }
@@ -166,7 +180,7 @@ export function validateConfig(c: Config): string[] {
 }
 
 /** Compile a config into the public policy (allocations are filled in by training). */
-export function compilePolicy(c: Config, prev?: Policy, state: LiveState = {}): Policy {
+export function compilePolicy(c: Config, prev?: Policy, state: LiveState = {}, retraining = false): Policy {
   const pages: Policy['pages'] = {};
   for (const [pk, p] of Object.entries(c.pages)) {
     pages[pk] = { routes: p.routes, slots: {} };
@@ -184,9 +198,12 @@ export function compilePolicy(c: Config, prev?: Policy, state: LiveState = {}): 
       const ver: Record<string, string> = {};
       for (const v of s.variants) { const h = state.versions?.[`${key}.${v}`]; if (h) ver[v] = h; }
       const old = prev?.pages[pk]?.slots[sk];
+      const guarded = retraining ? [] : old?.guarded?.filter(v => s.variants.includes(v)) ?? [];
+      off.push(...guarded);
       const sameArms = old && old.variants.join() === s.variants.join();
       pages[pk].slots[sk] = {
         variants: s.variants,
+        ...(c.holdout ? { original: s.original } : {}),
         ...(s.fixed_share ? { fixed: s.fixed_share } : {}),
         ...(s.weights ? { weights: s.variants.map((v) => s.weights![v] ?? 0) } : {}),
         ...(s.only ? { only: s.only } : {}),
@@ -194,6 +211,7 @@ export function compilePolicy(c: Config, prev?: Policy, state: LiveState = {}): 
         ...(s.personalize_by?.length ? { by: s.personalize_by } : {}),
         ...(sameArms && old.alloc ? { alloc: old.alloc } : {}),
         ...(promoted && promoted !== s.variants[0] && s.variants.includes(promoted) ? { d: promoted } : {}),
+        ...(guarded.length ? { guarded } : {}),
         ...(off.length ? { off: [...new Set(off)] } : {}),
         ...(Object.keys(ver).length ? { ver } : {}),
       };
@@ -203,6 +221,7 @@ export function compilePolicy(c: Config, prev?: Policy, state: LiveState = {}): 
     site: c.site,
     version: (prev?.version ?? 0) + 1,
     generated: new Date().toISOString(),
+    ...(c.holdout ? { holdout: c.holdout } : {}),
     control: c.control ?? 0.1,
     explore: c.explore ?? 0.05,
     visitDays: c.visit_days ?? 7,

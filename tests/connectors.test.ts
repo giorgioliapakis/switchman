@@ -112,3 +112,24 @@ describe('pluggable outcome sources', () => {
     expect((await s.outcomes('acme', 0, 99, ['e'], 1, true))[0]).toMatchObject({ ts: 99, ver: null });
   });
 });
+
+it('accepts only verified Shopify paid orders from this site and counts retries once', async () => {
+  const env = { SWITCHMAN_SHOPIFY_SECRET__acme: 'test', SWITCHMAN_SHOPIFY_SHOP__acme: 'example.myshopify.com', SWITCHMAN_SHOPIFY_CURRENCY__acme: 'AUD' };
+  const app = createApp({ store, env, runtimeJs:'', adminKey:'admin' });
+  await app.request('/v1/sites/acme', { method:'PUT', headers:H, body:JSON.stringify(base()) });
+  const order = { admin_graphql_api_id:'gid://shopify/Order/123', processed_at:new Date(t).toISOString(), total_price:'42.95',
+    financial_status:'paid', currency:'AUD', note_attributes:[{name:'sm_vid',value:'buyer'}] };
+  function post(data:object, shop = env.SWITCHMAN_SHOPIFY_SHOP__acme, key = 'test') {
+    const body = JSON.stringify(data);
+    return app.request('/v1/sites/acme/connectors/shopify',{method:'POST',body,headers:{
+      'x-shopify-topic':'orders/paid','x-shopify-shop-domain':shop,
+      'x-shopify-hmac-sha256':createHmac('sha256',key).update(body).digest('base64'),
+    }});
+  }
+  expect((await post(order,undefined,'bad')).status).toBe(401);
+  expect((await post(order,'other.myshopify.com')).status).toBe(403);
+  expect(await (await post({...order,currency:'USD'})).json()).toMatchObject({accepted:0});
+  expect((await store.counts('acme')).conversions).toBe(0);
+  for (let i=0;i<2;i++) expect(await (await post(order)).json()).toMatchObject({accepted:1,linked:true});
+  expect(await store.sql.all('SELECT vid,event,src,value FROM conversions')).toEqual([{vid:'buyer',event:'purchase',src:'server',value:42.95}]);
+});

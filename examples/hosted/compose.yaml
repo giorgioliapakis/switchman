@@ -1,0 +1,23 @@
+services:
+  collector:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    init: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:${SWITCHMAN_PORT:-8787}:8787"
+    volumes:
+      - data:/data
+    env_file: ${SWITCHMAN_ENV_FILE:-.env}
+    environment:
+      NODE_ENV: production
+      SWITCHMAN_DB: /data/switchman.db
+      PORT: 8787
+      SWITCHMAN_ADMIN_KEY: ${SWITCHMAN_ADMIN_KEY:?Set SWITCHMAN_ADMIN_KEY}
+      SWITCHMAN_PUBLIC_URL: ${SWITCHMAN_PUBLIC_URL:?Set SWITCHMAN_PUBLIC_URL}
+      SWITCHMAN_TRAIN_MINUTES: ${SWITCHMAN_TRAIN_MINUTES:-60}
+      SWITCHMAN_RETENTION_DAYS: ${SWITCHMAN_RETENTION_DAYS:-}
+volumes:
+  data:

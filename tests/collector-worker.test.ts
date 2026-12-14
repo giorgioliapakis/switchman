@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 
@@ -19,7 +20,7 @@ describe('collector on Cloudflare Workers + D1 (real workerd)', () => {
       expect(put.status).toBe(200);
       const js = await (await mf.dispatchFetch('http://x/v1/s/cf.js')).text();
       expect(js).toContain('Switchman.init({"site":"cf"');
-      expect(js).toContain('sendBeacon'); // the real runtime is embedded, not undefined
+      expect(js.startsWith(readFileSync('packages/runtime/dist/sm.min.js', 'utf8'))).toBe(true);
       const b = await mf.dispatchFetch('http://x/v1/e', {
         method: 'POST', body: JSON.stringify({ s: 'cf', vid: 'v', vis: 's', ev: [{ t: 'x', page: 'home', slot: 'hero', v: 'b', h: 'B', ctx: { device: 'mobile' } }, { t: 'c', event: 'signup' }] }),
       });

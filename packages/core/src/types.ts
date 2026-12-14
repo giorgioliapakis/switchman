@@ -5,6 +5,7 @@ export type Condition =
 
 /** How a slot's variant was chosen. Single letters keep cookies small. */
 export type How =
+  | 'H' // permanent original holdout
   | 'C' // control holdout: always default, never routed
   | 'F' // fixed share (classic A/B, sticky per visitor)
   | 'E' // uniform exploration slice
@@ -33,8 +34,10 @@ export interface SlotPolicy {
    * default `variants[0]`, e.g. after a live "promote". Runtimes reveal it like any variant.
    */
   d?: string;
+  original?: string;
   /** Variants switched off live (paused or retired): never served, even if markup has them. */
   off?: string[];
+  guarded?: string[];
   /** Content version per variant key (hash stamped into markup by the CLI). */
   ver?: Record<string, string>;
 }
@@ -56,6 +59,7 @@ export interface Policy {
   generated: string;
   /** Kill switch: everyone sees defaults, nothing is recorded. */
   off?: boolean;
+  holdout?: number;
   control: number;
   explore: number;
   visitDays: number;

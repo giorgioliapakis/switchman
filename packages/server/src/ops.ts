@@ -8,6 +8,7 @@ export interface Meta {
   leaders?: Record<string, { v: string; since: number; pbest: number }>;
   /** Start of the current era per page (last time its defaults changed). */
   eras?: Record<string, number>;
+  baseline?: Record<string, { key: string; since: number }>;
   lastReport?: unknown;
 }
 
@@ -39,6 +40,8 @@ export async function applyAct(store: Store, site: string, act: Act, now: number
     if (xs.length) state[name]![key] = uniq(xs); else delete state[name]![key];
   };
 
+  if (config.holdout && (act.action === 'pause' || act.action === 'retire') && slotCfg?.original === act.variant)
+    throw new ActError('cannot disable the holdout original');
   let reason = '';
   switch (act.action) {
     case 'pause':
@@ -62,6 +65,7 @@ export async function applyAct(store: Store, site: string, act: Act, now: number
       break;
     case 'promote':
       needSlot();
+      if (prev.pages[act.page!]?.slots[act.slot!]?.guarded?.includes(act.variant!)) throw new ActError('variant is guarded');
       if (list(state.retired).includes(act.variant!)) throw new ActError(`"${act.variant}" is retired`);
       state.promoted = { ...(state.promoted || {}), [key]: act.variant! };
       if (act.variant === slotCfg!.variants[0]) delete state.promoted[key];
@@ -89,6 +93,12 @@ export async function applyAct(store: Store, site: string, act: Act, now: number
   }
   if (act.note) reason += ` (${act.note})`;
   const policy = compilePolicy(config, prev, state);
+  for (const [page, p] of Object.entries(policy.pages)) for (const [slot, s] of Object.entries(p.slots)) {
+    const before = prev.pages[page]?.slots[slot];
+    if ((before?.d || before?.variants[0]) !== (s.d || s.variants[0])) meta.eras = { ...meta.eras, [page]: now };
+    const key = page + '.' + slot;
+    if (s.original && (state.paused?.[key]?.includes(s.original) || state.retired?.[key]?.includes(s.original))) throw new ActError('cannot disable the holdout original');
+  }
   await store.putState(site, JSON.stringify(state));
   await store.putMeta(site, JSON.stringify(meta));
   await store.putPolicy(site, JSON.stringify(policy));

@@ -26,6 +26,19 @@ export const SCHEMA = [
      reason TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY (site, version))`,
   `CREATE TABLE IF NOT EXISTS learnings (site TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, page TEXT NOT NULL, slot TEXT NOT NULL,
      variant TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (site, id))`,
+  `CREATE TABLE IF NOT EXISTS stripe_payments (site TEXT NOT NULL, payment TEXT NOT NULL, gross REAL, refunded REAL NOT NULL DEFAULT 0,
+     currency TEXT NOT NULL, PRIMARY KEY(site,payment))`,
+  `CREATE TABLE IF NOT EXISTS impact (site TEXT NOT NULL, page TEXT NOT NULL, day INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(site,page,day))`,
+  `CREATE TABLE IF NOT EXISTS outcome_revisions (site TEXT NOT NULL, day INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(site,day))`,
+  ...['exposures', 'conversions', 'identities'].flatMap((table) =>
+    ['INSERT', 'UPDATE', 'DELETE'].map((action) => {
+      // Late events invalidate the affected day. Corrections and identity changes can affect any day.
+      const day = table !== 'identities' && action === 'INSERT' ? 'CAST(NEW.ts / 86400000 AS INTEGER)' : '-1';
+      const bump = (row: string) => `INSERT INTO outcome_revisions VALUES (${row}.site, ${day}, 1)
+        ON CONFLICT(site, day) DO UPDATE SET revision = revision + 1;`;
+      return `CREATE TRIGGER IF NOT EXISTS revision_${table}_${action} AFTER ${action} ON ${table}
+        BEGIN ${action === 'INSERT' ? '' : bump('OLD')} ${action === 'DELETE' ? '' : bump('NEW')} END`;
+    })),
   `CREATE TABLE IF NOT EXISTS gaps (site TEXT NOT NULL, event TEXT NOT NULL, from_ts INTEGER NOT NULL, to_ts INTEGER NOT NULL,
      reason TEXT NOT NULL, PRIMARY KEY (site, event, from_ts))`,
 ];
@@ -53,6 +66,9 @@ export class Store {
   async migrate() {
     for (const q of SCHEMA) await this.sql.run(q);
     for (const q of UPGRADES) { try { await this.sql.run(q); } catch { /* column exists */ } }
+
+    // Existing databases only gain account after UPGRADES.
+    await this.sql.run('CREATE INDEX IF NOT EXISTS conversions_account ON conversions(site, account, ts) WHERE account IS NOT NULL');
   }
 
   async site(site: string): Promise<SiteRow | null> {
@@ -87,6 +103,15 @@ export class Store {
     await this.sql.run('UPDATE sites SET policy = ?, report = ?, trained_at = ? WHERE site = ?', [policy, report, at, site]);
   }
 
+  /** The trainer may be on another thread. Never overwrite newer policy or operator changes. */
+  async commitTrained(prev: SiteRow, policy: string, report: string, meta: string, at: number) {
+    const result = await this.sql.all(
+      `UPDATE sites SET policy = ?, report = ?, meta = ?, trained_at = ?
+       WHERE site = ? AND config = ? AND policy = ? AND state = ? AND meta = ? RETURNING site`,
+      [policy, report, meta, at, prev.site, prev.config, prev.policy, prev.state, prev.meta]);
+    if (!result.length) throw new Error(`site ${prev.site} changed during training, retry`);
+  }
+
   async addExposures(site: string, xs: Exposure[]) {
     if (!xs.length) return;
     await this.sql.batch(xs.map((x) => ({
@@ -118,21 +143,43 @@ export class Store {
    * beacons arriving out of order. Conversions are counted once per exposure (any = converted).
    */
   async outcomes(site: string, from: number, until: number, events: string[], windowMs: number, serverValueOnly: boolean, pages?: string[]): Promise<OutcomeRow[]> {
-    const ph = events.map(() => '?').join(',');
-    const val = serverValueOnly ? `CASE WHEN c.src = 'server' THEN c.value ELSE NULL END` : 'c.value';
-    const pageFilter = pages?.length ? `AND e.page IN (${pages.map(() => '?').join(',')})` : '';
-    return this.sql.all<OutcomeRow>(
+    return this.attribute(site, from, until, events, windowMs, serverValueOnly, pages, false);
+  }
+
+  /** Group by event for training so all objectives sharing a window can use one attribution pass. */
+  async attribute(site: string, from: number, until: number, events: string[], windowMs: number, serverValueOnly: boolean, pages: string[] | undefined, perEvent: boolean) {
+    const val = serverValueOnly ? `CASE WHEN c.src = 'server' THEN c.value END` : 'c.value';
+    // Use rowid for the final lookup. UNION removes a match found via both visitor and account.
+    // CROSS JOIN keeps the identity lookup on the outside even before SQLite has statistics.
+    return this.sql.all<OutcomeRow & { event?: string | null }>(
       `SELECT e.vid, e.visit, e.page, e.slot, e.variant, e.how, e.ctx, e.ts, e.ver,
-              COUNT(c.id) AS conv, COALESCE(SUM(${val}), 0) AS value
-         FROM exposures e
-         LEFT JOIN conversions c
-           ON c.site = e.site AND c.ts >= e.ts - 60000 AND c.ts <= e.ts + ? AND c.event IN (${ph})
-          AND (c.vid = e.vid OR (c.account IS NOT NULL AND c.account IN
-                (SELECT i.account FROM identities i WHERE i.site = e.site AND i.vid = e.vid)))
-        WHERE e.site = ? AND e.ts >= ? AND e.ts <= ? ${pageFilter}
-        GROUP BY e.site, e.vid, e.visit, e.page, e.slot`,
-      [windowMs, ...events, site, from, until, ...(pages || [])],
+              ${perEvent ? 'c.event,' : ''} COUNT(c.id) AS conv, COALESCE(SUM(${val}), 0) AS value
+         FROM exposures e INDEXED BY exposures_ts
+         LEFT JOIN conversions c ON c.rowid IN (
+           SELECT v.rowid FROM conversions v INDEXED BY conversions_vid
+           WHERE v.site = e.site AND v.vid = e.vid AND v.ts BETWEEN e.ts - 60000 AND e.ts + ?
+           UNION
+           SELECT a.rowid FROM identities i CROSS JOIN conversions a INDEXED BY conversions_account
+           WHERE i.site = e.site AND i.vid = e.vid AND a.site = e.site AND a.account = i.account
+             AND a.ts BETWEEN e.ts - 60000 AND e.ts + ?
+         ) AND c.event IN (SELECT value FROM json_each(?))
+        WHERE e.site = ? AND e.ts BETWEEN ? AND ? ${pages?.length ? 'AND e.page IN (SELECT value FROM json_each(?))' : ''}
+        GROUP BY e.rowid${perEvent ? ', c.event ORDER BY e.rowid, c.event' : ''}`,
+      [windowMs, windowMs, JSON.stringify(events), site, from, until, ...(pages?.length ? [JSON.stringify(pages)] : [])],
     );
+  }
+
+  /** Opt-in rolling retention. Preserve slack, the configured lookback and all identity links. */
+  async prune(site: string, days: number, now = Date.now()) {
+    if (!Number.isSafeInteger(days) || days < 1) throw new Error('retention days must be a positive integer');
+    const row = await this.site(site);
+    if (!row) throw new Error(`unknown site ${site}`);
+    const before = now - Math.max(days, JSON.parse(row.config).lookback_days ?? 30) * 864e5;
+    await this.sql.batch([
+      { q: 'DELETE FROM exposures WHERE site = ? AND ts < ?', params: [site, before] },
+      { q: 'DELETE FROM conversions WHERE site = ? AND ts < ?', params: [site, before - 60000] },
+      { q: 'DELETE FROM outcome_revisions WHERE site = ? AND day >= 0 AND day < ?', params: [site, Math.floor((before - 60000) / 864e5)] },
+    ]);
   }
 
   /** Hourly exposure and conversion counts (tracking-gap detection, pulse). */

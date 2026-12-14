@@ -1,0 +1,11 @@
+{% comment %}Place inside the standard cart form below the Switchman script.{% endcomment %}
+<input type="hidden" name="attributes[sm_vid]" disabled>
+<script>
+  {
+  const field = document.currentScript.previousElementSibling;
+  field.form.addEventListener('submit', () => {
+    field.value = window.__smConsent !== false && window.switchman?.vid || '';
+    field.disabled = !field.value;
+  });
+  }
+</script>

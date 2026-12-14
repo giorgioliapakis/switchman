@@ -14,7 +14,7 @@ import { matchPage } from '../../core/src/routes.ts';
 import { decodeAssign, encodeAssign } from '../../core/src/codec.ts';
 import type { Assign, Policy } from '../../core/src/types.ts';
 
-interface Opts { e: string; k?: string }
+interface Opts { e: string; k?: string; expires?: number }
 type Ev = Record<string, unknown>;
 
 const BOT = /bot|crawl|spider|slurp|facebookexternalhit|embedly|preview|lighthouse|pagespeed|headless|phantom|python|curl|wget|httpclient/i;
@@ -27,37 +27,50 @@ export function init(P0: Policy, o: Opts): void {
 
 function run(P0: Policy, o: Opts, w: any, d: Document): void {
   const L = location, nav = navigator;
-  let ls: Storage | null = null;
-  try { ls = localStorage; ls.getItem('x'); } catch { ls = null; }
-  const lg = (k: string) => { try { return ls && JSON.parse(ls.getItem(k) || 'null'); } catch { return null; } };
-  const lsSet = (k: string, v: unknown) => { try { ls && ls.setItem(k, JSON.stringify(v)); } catch { /* full */ } };
-  const ck = (n: string) => { const m = d.cookie.match('(?:^|; )' + n + '=([^;]*)'); return m ? decodeURIComponent(m[1]) : ''; };
+  const lg = (k: string) => { try { return JSON.parse(localStorage.getItem(k)!); } catch { return null; } };
+  const lsSet = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* full */ } };
+  const ck = (n: string) => { try { const m = d.cookie.match('(?:^|; )' + n + '=([^;]*)'); return m ? decodeURIComponent(m[1]) : ''; } catch { return ''; } };
   const sc = (n: string, v: string, days: number) => {
-    d.cookie = `${n}=${encodeURIComponent(v)};path=/;max-age=${Math.round(days * 86400)};samesite=lax${L.protocol === 'https:' ? ';secure' : ''}`;
+    try { d.cookie = `${n}=${encodeURIComponent(v)};path=/;max-age=${Math.round(days * 86400)};samesite=lax${L.protocol === 'https:' ? ';secure' : ''}`; } catch {}
   };
-  const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  const rid = () => crypto.getRandomValues(new Uint32Array(3)).join('');
 
-  // Newest policy wins: the one shipped with this script or one refreshed in the background.
-  const cached: Policy | null = lg('sm.p.' + P0.site);
-  const P: Policy = cached && cached.version > P0.version ? cached : P0;
+  const now = Date.now(), key = 'sm.p.' + P0.site;
+  const cached = lg(key);
+  // Never fall back to a version predating a known kill, even after its TTL.
+  const stored = cached?.p?.version;
+  const P: Policy = stored > P0.version || stored === P0.version && cached.until > now ? cached.p : P0;
+  const expired = now > (P === P0 ? o.expires ?? Infinity : cached.until);
 
   let vid = '', visit = '';
-  const url = o.e + '/v1/e';
-  // Delivery to the collector: fire-and-forget, with an outbox for failures. No id, no sending.
-  function send(ev: Ev[]) {
-    if (!vid) return;
-    const all: Ev[] = (lg('sm.ob') || []).concat(ev);
-    const body = JSON.stringify({ s: P.site, vid, vis: visit, pv: P.version, ev: all });
-    const keep = () => lsSet('sm.ob', all.slice(-50));
-    let ok = false;
-    try { ok = nav.sendBeacon(url, body); } catch { /* ignore */ }
-    if (!ok) {
-      try {
-        fetch(url, { method: 'POST', body, keepalive: true, mode: 'no-cors' }).catch(keep);
-        ok = true;
-      } catch { /* ignore */ }
+
+  // Persist before dispatch. Replays keep the original visitor, visit, policy and event ids.
+  const box = 'sm.q.' + P.site;
+  const pending = (): string[] => lg(box) || [];
+  const queue = pending();
+  const active = () => vid && w.__smConsent !== false;
+  let busy = false;
+  async function send(ev: Ev[] = []) {
+    if (!active()) return;
+    while (ev.length) {
+      const body = JSON.stringify({ s: P.site, vid, vis: visit, pv: P.version, ev: ev.splice(0, 50) });
+      if (queue.length >= 50) queue.splice(busy ? 1 : 0, 1);
+      queue.push(body);
+      lsSet(box, pending().concat(body).slice(-50));
     }
-    ok ? lsSet('sm.ob', []) : keep();
+    if (busy) return;
+    busy = true;
+    try {
+      while (queue.length && active()) {
+        const body = queue[0];
+        const r = await fetch(o.e + '/v1/e', { method: 'POST', body, signal: AbortSignal.timeout?.(10000), keepalive: new Blob([body]).size < 65536 });
+        if (!r.ok) break;
+        queue.shift();
+        // Other tabs may have enqueued more while awaiting this response.
+        lsSet(box, pending().filter(b => b !== body));
+      }
+    } catch { /* retry on reconnect or next page */ }
+    busy = false;
   }
 
   const listeners: ((e: Ev) => void)[] = [];
@@ -67,16 +80,24 @@ function run(P0: Policy, o: Opts, w: any, d: Document): void {
     track: (event: string, p: Ev = {}) => send([{ t: 'c', event, value: p.value, id: p.id || rid() }]),
     /** Link this visitor to your account/user id (sent to your collector only). */
     identify: (account: unknown) => send([{ t: 'i', account: String(account) }]),
-    optOut: () => { lsSet('sm.off', 1); },
+    optOut: () => { vid = ''; lsSet(box, []); lsSet('sm.off', 1); },
   });
 
   const qs = new URLSearchParams(L.search);
-  const force = qs.get('sm') || (() => { try { return sessionStorage.getItem('sm.f'); } catch { return null; } })();
-  if (force) try { sessionStorage.setItem('sm.f', force); } catch { /* ignore */ }
-  const page = matchPage(P, L.pathname);
-  const off = P.off || force === 'off' || lg('sm.off') || w.__smConsent === false;
-  const bot = BOT.test(nav.userAgent) || (nav as any).webdriver === true && !w.__smAllowWebdriver;
-  if (off || bot) return;
+  let force = qs.get('sm');
+  try {
+    if (force) sessionStorage.setItem('sm.f', force);
+    else force = sessionStorage.getItem('sm.f');
+  } catch {}
+  const bot = BOT.test(nav.userAgent) || nav.webdriver && !w.__smAllowWebdriver;
+  if (bot || w.__smConsent === false || lg('sm.off') || force === 'off') return;
+  // Even killed or expired inline installs can recover on the next page.
+  setTimeout(() => {
+    fetch(`${o.e}/v1/w/${P.site}`, { cache: 'no-store' }).then(r => r.ok && r.json()).then(p => {
+      if (p && p.version >= P.version && !(lg(key)?.p?.version > p.version)) lsSet(key, { p, until: Date.now() + 60000 });
+    }).catch(() => 0);
+  }, expired ? 0 : 2000);
+  if (P.off || expired || w.__smLate) return;
 
   // Identity: first-party, random, no PII. Cookies so edge middleware sees the same ids.
   // Set on every page (routed or not) so track()/identify() and arrival attribution work site-wide.
@@ -84,7 +105,7 @@ function run(P0: Policy, o: Opts, w: any, d: Document): void {
   vid = had || rid();
   sc('sm_vid', vid, 400);
   lsSet('sm.vid', vid);
-  const now = Date.now();
+
   let [vis, start, arrival] = (ck('sm_vis') || '').split('~');
   const returning = !!had && !vis;
   if (!vis || now - Number(start) > P.visitDays * DAY) {
@@ -107,8 +128,11 @@ function run(P0: Policy, o: Opts, w: any, d: Document): void {
   arrival = `${ctx.source}|${ctx.ad_network}|${ctx.campaign === 'none' ? '' : ctx.campaign}`;
   sc('sm_vis', `${visit}~${start}~${arrival}`, P.visitDays);
   Object.assign(api, { vid, visit });
-  // Hold mode timed out: defaults stay, nothing decided or recorded for this view.
-  if (!page || w.__smLate) return;
+  if (force) vid = '';
+  send();
+  w.addEventListener('online', () => send());
+  const page = matchPage(P, L.pathname);
+  if (!page) return;
 
   const prev = decodeAssign(ck('sm_as'));
   const D = decide(P, page, ctx, vid, visit, prev);
@@ -118,7 +142,7 @@ function run(P0: Policy, o: Opts, w: any, d: Document): void {
     if (D.a[k] && P.pages[page].slots[s].variants.includes(v)) D.a[k] = { v, h: 'D' };
   }
   const all: Record<string, Assign> = { ...prev, ...D.a };
-  sc('sm_as', encodeAssign(all), P.visitDays);
+  if (!force) sc('sm_as', encodeAssign(all), P.visitDays);
   Object.assign(api, { a: D.a, page, control: D.control, ctx });
 
   // Reveal the chosen variants before first paint. Non-defaults ship with `hidden`.
@@ -127,11 +151,11 @@ function run(P0: Policy, o: Opts, w: any, d: Document): void {
   for (const k in D.a) {
     const s = k.slice(page.length + 1), v = D.a[k].v;
     if (v === P.pages[page].slots[s].variants[0]) continue;
-    const sel = `[data-sm-slot="${s}"]>[data-sm-variant`;
+    // Leave the default visible if a rollout gets ahead of the markup.
+    const sel = `[data-sm-slot="${s}"]:has(>[data-sm-variant="${v}"])>[data-sm-variant`;
     css += `${sel}]{display:none!important}${sel}="${v}"]{display:contents!important}`;
   }
   const st = d.createElement('style');
-  st.id = 'sm-css';
   st.textContent = '[data-sm-variant]:not([hidden]){display:contents}' + css;
   d.head.appendChild(st);
   d.documentElement.setAttribute('data-sm', page);
@@ -143,47 +167,47 @@ function run(P0: Policy, o: Opts, w: any, d: Document): void {
     const props = { sm_page: e.page, sm_slot: e.slot, sm_variant: e.variant, sm_how: e.how, sm_control: e.control, sm_vid: vid, sm_visit: visit };
     const tag = `${e.page}_${e.slot}`;
     const t = (name: string, f: () => unknown) => {
-      if (fired[name + tag]) return;
+      if (fired[name + tag] || (name !== 'cb' && w.__smAdapters && !w.__smAdapters.includes(name))) return;
       try { if (f() !== false) fired[name + tag] = 1; } catch { /* adapter errors never break pages */ }
     };
     const N = 'switchman_exposure';
     t('ga', () => w.gtag ? w.gtag('event', N, props) : w.dataLayer ? w.dataLayer.push({ event: N, ...props }) : false);
-    t('ph', () => w.posthog?.capture ? (w.posthog.capture(N, props), w.posthog.register({ ['sm_' + tag]: e.variant })) : false);
+    t('ph', () => w.posthog?.capture ? (w.posthog.capture(N, props), w.posthog.register?.({ ['sm_' + tag]: e.variant })) : false);
     t('seg', () => w.analytics?.track ? w.analytics.track('Switchman Exposure', props) : false);
     t('amp', () => w.amplitude?.track ? w.amplitude.track(N, props) : w.amplitude?.getInstance ? w.amplitude.getInstance().logEvent(N, props) : false);
-    t('mp', () => w.mixpanel?.track ? (w.mixpanel.track(N, props), w.mixpanel.register({ ['sm_' + tag]: e.variant })) : false);
+    t('mp', () => w.mixpanel?.track ? (w.mixpanel.track(N, props), w.mixpanel.register?.({ ['sm_' + tag]: e.variant })) : false);
     t('pl', () => w.plausible ? w.plausible(N, { props }) : false);
     t('um', () => w.umami?.track ? w.umami.track(N, props) : false);
     t('cb', () => { listeners.forEach((f) => f(e)); d.dispatchEvent(new CustomEvent('switchman:exposure', { detail: e })); });
   }
 
-  let exps: Ev[] = [];
+  const exps: Ev[] = [];
   function onReady() {
-    exps = [];
-    const seen = lg('sm.x') || {};
+    if (!active()) return;
+    const seen = lg('sm.x.' + P.site) || {};
     const out: Ev[] = [];
     for (const k in D.a) {
       const s = k.slice(page!.length + 1);
-      if (!d.querySelector(`[data-sm-slot="${s}"]`)) continue;
       const a = D.a[k];
+      const el = d.querySelector(`[data-sm-slot="${s}"]>[data-sm-variant="${a.v}"]`);
+      if (!el || a.h === 'D' || getComputedStyle(el).visibility !== 'visible') continue;
+      // A display:contents wrapper has no layout box. Measure the content instead.
+      const range = d.createRange();
+      range.selectNodeContents(el);
+      if (!range.getClientRects().length) continue;
       const e = { type: 'exposure', page, slot: s, variant: a.v, how: a.h, control: D.control };
       exps.push(e);
-      if (a.h !== 'D' && !force && seen[k] !== visit) {
+      if (seen[k] !== visit) {
         out.push({ t: 'x', page, slot: s, v: a.v, h: a.h, ctx, ver: P.pages[page!].slots[s].ver?.[a.v] });
         seen[k] = visit;
       }
     }
-    lsSet('sm.x', seen);
-    if (out.length || (lg('sm.ob') || []).length) send(out);
+    send(out);
+    lsSet('sm.x.' + P.site, seen);
     flush();
   }
-  const flush = () => exps.forEach(emit);
-  if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', onReady); else onReady();
+  const flush = () => active() && exps.forEach(emit);
+  const ready = () => requestAnimationFrame(onReady);
+  if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', ready); else ready();
   w.addEventListener('load', () => { flush(); setTimeout(flush, 3000); });
-
-  // Refresh the policy in the background for the next page view.
-  if (!w.fetch) return;
-  setTimeout(() => {
-    fetch(`${o.e}/v1/w/${P.site}`).then((r) => r.ok && r.json()).then((p) => p && p.version >= P.version && lsSet('sm.p.' + P.site, p)).catch(() => 0);
-  }, 2000);
 }

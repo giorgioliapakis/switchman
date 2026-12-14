@@ -3,7 +3,7 @@
 **Open-source conversion optimisation on autopilot, built for sites that coding agents work on.**
 Write variants of any part of a page. Switchman sends each visitor to the one most likely to convert
 for *them*, learns all the time, and measures the gain against an always-on control group. There's no
-flicker, the script is under 5 KB, and every exposure lands in the analytics tool you already use.
+flicker, the runtime fits in 5 KiB gzip, and every exposure lands in the analytics tool you already use.
 
 It's a toolbox, not a platform. The core is a pure decision function and a trainer. Everything else
 is optional: the collector, edge integrations, dashboard, autopilot, MCP server, PostHog source and
@@ -15,7 +15,7 @@ Stripe connector. Use the parts you want.
 | Audience | One winner for everyone | Per-segment winners (device, source, campaign, country, your own dimensions) when the evidence supports it |
 | Proof | Test vs test | Always-on 10% control: routed vs defaults, with intervals |
 | Flicker | Hides the page until the script loads | Decided before first paint, or at the edge |
-| Weight | 30–100 KB | **4.9 KB** gzip including 7 analytics adapters |
+| Weight | Varies | **5,111 bytes** gzip including 7 analytics adapters |
 | Who runs it | People clicking in a visual editor | You and your coding agent: config in the repo, CLI, MCP, scheduled PRs |
 | Data | Their cloud | Your collector (Node + SQLite, or Cloudflare Workers + D1), or train from PostHog |
 
@@ -41,6 +41,21 @@ Stripe connector. Use the parts you want.
   * A segment gets its own split only when its leader beats the overall leader inside that segment with 95% confidence. In simulated A/A traffic this produced 0 spurious splits out of 30.
 * **Value objective:** optimise value per visit using trusted server-side amounts, such as Stripe. Amounts sent from the browser never steer learning.
 
+## Start with your own agent
+
+Use the [Switchman skill](skills/switchman/SKILL.md) with your existing coding agent. The CLI and MCP server expose the same evidence. No model account is required.
+
+From a checkout, run `pnpm install --frozen-lockfile && pnpm size`. In your site directory, use the workspace CLI with `pnpm exec switchman setup demo` if installed or run the CLI source with tsx. Local setup starts a loopback collector and a sample page. Keep that terminal open.
+
+```sh
+switchman verify
+switchman opportunities --json
+switchman simulate home/hero --effect 0.2 --days 28
+switchman explain home --vid test --visit first --context '{"device":"mobile"}'
+```
+
+[Setup and agent tools](docs/AGENTS.md) · [Measurement](docs/MEASUREMENT.md) · [Hosting](docs/HOSTING.md) · [Simulation](docs/SIMULATION.md) · [Browser performance](docs/DELIVERY.md) · [Storage performance](docs/STORAGE.md)
+
 ## Quickstart
 
 > Packages aren't on npm yet. Until then, run from this repo: `pnpm install && pnpm dev` starts a collector,
@@ -48,7 +63,7 @@ Stripe connector. Use the parts you want.
 
 ```bash
 npx @switchman/server                         # collector on :8787 (Node + SQLite); set SWITCHMAN_ADMIN_KEY
-npm create switchman acme                     # in your site: writes switchman.config.json, prints the snippet
+npm create switchman acme -- --collector https://switch.example.com  # registers a site with the configured admin key
 npm install --save-dev @switchman/cli         # then `npx switchman …` works in the project
 SWITCHMAN_ADMIN_KEY=… npx switchman push
 ```
@@ -79,7 +94,7 @@ switchman.identify(user.id);   // optional: joins later server-side conversions 
 |---|---|---|---|
 | **Script tag** | One small blocking request (CDN-cacheable) | None | Any site |
 | **Hold mode** `switchman snippet --hold` | Async script. Only routed slots wait, for at most `wait_ms` (default 1,000 ms), then defaults show | None | You can't have a blocking script |
-| **Inline** `switchman build ./dist --inline` | Zero requests: runtime and policy inlined, refreshed in the background | None | Static sites (Astro, Hugo, Eleventy…) |
+| **Inline** `switchman build ./dist --inline` | Zero requests while fresh: inline for 120 seconds, then one async request with bounded hold | None | Static sites (Astro, Hugo, Eleventy…) |
 | **Next.js** `@switchman/edge/next` | Zero: the proxy decides before render | None | Next 16 `proxy.ts` (tested); 13–15 `middleware.ts` |
 | **Cloudflare Worker** `@switchman/edge/worker` | Zero: losing variants are stripped from the HTML at the edge | None | Anything behind Cloudflare |
 
@@ -135,7 +150,7 @@ Switchman assumes a coding agent writes the variants and a human approves them.
 
 ```bash
 switchman act pause   home/hero:outcome      # stop sending traffic to it
-switchman act promote home/hero:outcome      # everyone except control sees it; then codify in the markup
+switchman act promote home/hero:outcome      # updates the current default, allocation continues
 switchman act retire  home/hero:outcome
 switchman act reset   home/hero              # back to what the code says
 switchman act revert  12                     # restore any earlier published policy (switchman history)
@@ -153,7 +168,7 @@ Every act is recorded with its actor (cli, mcp, autopilot, or whatever `SWITCHMA
 * **Measured comparisons** on the randomised slices (explore and fixed share), free of the bandit's own selection bias.
 * **`switchman doctor`:** checks sample-ratio mismatch (χ², p = 0.001) on the control share and fixed splits, pages that never report, slots missing from the markup, and stale configs.
 * **Tracking gaps:** an hourly check flags when conversions stop arriving (≥15 expected, 0 seen). Visits in a gap are excluded from learning. Add known outages with `switchman gap add`.
-* **Guardrails:** `"guardrails": { "refund": "down" }`. A variant that makes a guardrail clearly worse is held at its floor.
+* **Guardrails:** `"guardrails": { "refund": "down" }`. A challenger that makes a guardrail clearly worse is excluded from routed traffic while guarded.
 * **Secondary outcomes:** `"outcomes": ["add_to_cart"]` are reported per variant but never steer.
 * **Content versions:** editing a variant's markup starts fresh evidence. Old evidence is down-weighted, not discarded.
 
@@ -183,7 +198,7 @@ Per-site secrets use a `__<SITE>` suffix. See [docs/SOURCES.md](docs/SOURCES.md)
 * **Collector down:** defaults show, no errors. Events go to an outbox and are retried.
 * **No JavaScript or a blocked script:** defaults show (the `hidden` attribute does the work).
 * **Bots and webdriver:** defaults, nothing recorded. Hidden variants carry `data-nosnippet`.
-* **Kill switch:** takes effect immediately.
+* **Kill switch:** applies to new decisions as cached policies expire. See [delivery](docs/DELIVERY.md).
 * **Consent:** `window.__smConsent = false` or `switchman.optOut()` gives defaults with no cookies and no tracking.
 * **Preview:** `?sm=hero:outcome` forces a variant and isn't recorded. This works in script, Worker and dynamic Next modes, not in Next rewrite mode.
 
@@ -196,12 +211,13 @@ Per-site secrets use a `__<SITE>` suffix. See [docs/SOURCES.md](docs/SOURCES.md)
 ## Validation
 
 ```bash
-pnpm test        # 99 unit/integration tests: core, simulator, collector, live acts, planner/autopilot, MCP,
+pnpm test        # unit/integration tests: core, simulator, collector, live acts, planner/autopilot, MCP,
                  # PostHog + Stripe, Next proxy, Worker + collector on real workerd/D1, CLI
-pnpm test:e2e    # 17 Playwright tests: frame-by-frame flicker detection (with a negative control), hold mode,
+pnpm test:e2e    # Playwright tests: frame-by-frame flicker detection (with a negative control), hold mode,
                  # inline mode, failure modes, adapters, consent, kill switch
 pnpm test:next   # real Next.js 16 build + real collector, dynamic and SSG rewrite modes
 pnpm sim         # bandit vs fixed A/B on synthetic traffic
+pnpm bench       # attribution, ingestion, worker, edge and mobile performance tests
 pnpm size        # runtime budget (fails above 5 KB gzip)
 ```
 
@@ -230,13 +246,12 @@ docs/              SPEC (research + decisions), SOURCES (plug-ins), SHOPIFY (app
 
 ## Not built yet
 
-* Engagement signals (scroll, dwell, render beacons).
 * Signed preview links, and `?sm` preview in Next rewrite mode.
 * A BigQuery/GA4 warehouse source.
 * Models beyond segment shrinkage (such as LinUCB).
 * Dashboard team accounts.
 * The first npm release (the packages build and pass a pack-and-install check; see RELEASING.md).
-* The Shopify app, which is a design for now (docs/SHOPIFY.md).
+* A hosted Shopify marketplace app. The [private store example](examples/shopify/README.md) handles cart attribution and paid orders.
 * The PostHog source is tested against a mocked query API, not yet against a live project.
 
 MIT licensed.

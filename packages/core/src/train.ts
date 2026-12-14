@@ -57,15 +57,18 @@ function posteriors(arms: Arm[], priorMeans: number[], strength: number | number
   });
 }
 
-function pBest(post: Post[], draws: number, r: () => number, valued: boolean): number[] {
+function pBest(post: Post[], draws: number, r: () => number, valued: boolean, loss?: number[], off?: boolean[]): number[] {
   const wins = new Array(post.length).fill(0);
   for (let d = 0; d < draws; d++) {
-    let best = -1, bi = 0;
+    let best = -Infinity, bi = 0;
     for (let i = 0; i < post.length; i++) {
       let x = beta(post[i].a, post[i].b, r);
       if (valued) x *= Math.max(0, post[i].vm + post[i].vs * normal(r));
+      if (off?.[i]) continue;
+      if (loss) loss[i] -= x / draws;
       if (x > best) { best = x; bi = i; }
     }
+    if (loss) for (let i = 0; i < loss.length; i++) if (!off?.[i]) loss[i] += best / draws;
     wins[bi]++;
   }
   return wins.map((w) => w / draws);
@@ -121,6 +124,7 @@ export interface SlotModel {
   /** Probability each variant is best, overall. */
   pbest: number[];
   post: Post[];
+  expectedLoss: (number | null)[];
 }
 
 /**
@@ -144,7 +148,10 @@ export function trainSlot(d: SlotData, o: TrainOptions = {}): SlotModel {
     valued, P.v,
   );
   // No evidence yet: an exact even split (Monte Carlo would add noise).
-  const pbest = total(d.all) === 0 ? d.variants.map(() => 1 / d.variants.length) : pBest(post, draws, r, valued);
+  const loss = d.variants.map(() => 0);
+  const live = d.variants.filter((_, i) => !o.off?.[i]).length;
+  const pbest = total(d.all) === 0 ? d.variants.map((_, i) => o.off?.[i] ? 0 : 1 / live) : pBest(post, draws, r, valued, loss, o.off);
+  const expectedLoss = loss.map((v, i) => o.off?.[i] || !total(d.all) ? null : Math.max(0, v));
   const fin = (x: number[]) => finish(x, floor, o);
   const glob = fin(pbest);
   const alloc: Record<string, number[]> = { '*': glob };
@@ -153,7 +160,7 @@ export function trainSlot(d: SlotData, o: TrainOptions = {}): SlotModel {
     const arms = d.segs[k];
     if (total(arms) < (o.minSegment ?? 200)) continue;
     const sp = posteriors(arms, means, o.segStrength ?? 100, valued, P.v);
-    const sb = pBest(sp, draws, r, valued);
+    const sb = pBest(sp, draws, r, valued, undefined, o.off);
     const top = sb.indexOf(Math.max(...sb));
     const gtop = pbest.indexOf(Math.max(...pbest));
     if (top === gtop) continue;
@@ -167,7 +174,7 @@ export function trainSlot(d: SlotData, o: TrainOptions = {}): SlotModel {
     }
     if (w / draws >= (o.segConfidence ?? 0.95)) alloc[k] = fin(sb);
   }
-  return { alloc, pbest, post };
+  return { alloc, pbest, post, expectedLoss };
 }
 
 export interface ArmSummary {
@@ -197,7 +204,7 @@ export function summarize(d: SlotData, m: SlotModel, seed = 11): ArmSummary[] {
     const lo = quantile(xs, 0.025), hi = quantile(xs, 0.975), mean = p.a / (p.a + p.b);
     return {
       variant: v, n: Math.round(x.n), conv: Math.round(x.conv), rate: x.n ? x.conv / x.n : 0,
-      lo, hi, pbest: m.pbest[i], value: x.value, vpv: x.n ? x.value / x.n : 0,
+      lo, hi, expectedLoss: m.expectedLoss[i], pbest: m.pbest[i], value: x.value, vpv: x.n ? x.value / x.n : 0,
       signal: signalOf(lo, hi, mean, x.n), predicted: mean,
     };
   });
@@ -205,6 +212,11 @@ export function summarize(d: SlotData, m: SlotModel, seed = 11): ArmSummary[] {
 
 /** Routed-vs-control lift with uncertainty (the proof the routing pays). */
 export function lift(routed: Arm, control: Arm, seed = 13) {
+  if (routed.n < 30 || control.n < 30 || !control.conv) return {
+    routed: { ...routed, rate: routed.n ? routed.conv / routed.n : null },
+    control: { ...control, rate: control.n ? control.conv / control.n : null },
+    lift: null, lo: null, hi: null, pBetter: null, extra: null,
+  };
   const r = rng(seed);
   const xs: number[] = [];
   let wins = 0;

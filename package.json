@@ -6,6 +6,7 @@
     "build": "pnpm -r build",
     "test": "vitest run",
     "test:e2e": "pnpm --filter @switchman/runtime build && playwright test",
+    "bench": "pnpm size && tsx sim/storage.ts && tsx sim/storage-ingest.ts && tsx sim/delivery.ts --check",
     "sim": "tsx sim/run.ts",
     "size": "pnpm --filter @switchman/runtime size",
     "typecheck": "tsc -p tsconfig.json --noEmit",

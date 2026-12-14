@@ -36,7 +36,7 @@ describe('collector', () => {
     const pushed = await (await push()).json();
     expect(pushed.secret).toMatch(/^ocs_/);
     const js = await app.request('/v1/s/acme.js');
-    expect(js.headers.get('cache-control')).toContain('stale-while-revalidate');
+    expect(js.headers.get('cache-control')).toContain('must-revalidate');
     const text = await js.text();
     expect(text).toContain('Switchman.init({"site":"acme"');
     expect(text).toContain('"e":"http://localhost"');

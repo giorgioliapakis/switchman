@@ -2,10 +2,12 @@
 import { parseArgs } from 'node:util';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { validateConfig, type Config } from '@switchman/core';
+import { opportunities, validateConfig, type Config } from '@switchman/core';
 import { inject, scan, snippet, stamp } from './html.ts';
 import { ApiError, client, parseAddress } from './client.ts';
 import { scanDir, versionsFor } from './content.ts';
+import { adminKey, localOrigin, setup, starter } from './setup.ts';
+import { explain, simulate } from './analysis.ts';
 import { brief } from './brief.ts';
 
 const { values: f, positionals } = parseArgs({
@@ -16,6 +18,13 @@ const { values: f, positionals } = parseArgs({
     inline: { type: 'boolean', default: false },
     hold: { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
+    port: { type: 'string' },
+    vid: { type: 'string' },
+    visit: { type: 'string' },
+    cookie: { type: 'string' },
+    context: { type: 'string' },
+    effect: { type: 'string' },
+    days: { type: 'string' },
     site: { type: 'string' },
     collector: { type: 'string' },
     on: { type: 'boolean', default: false },
@@ -31,13 +40,25 @@ const { values: f, positionals } = parseArgs({
 const [cmd, ...args] = positionals;
 const arg = args[0];
 const die = (m: string): never => { console.error(m); process.exit(1); };
-const key = () => process.env.SWITCHMAN_ADMIN_KEY || die('set SWITCHMAN_ADMIN_KEY');
+const key = (c: Config) => adminKey(collector(c)) || die('set SWITCHMAN_ADMIN_KEY');
 const load = (): Config => existsSync(f.config!) ? JSON.parse(readFileSync(f.config!, 'utf8')) : die(`no ${f.config}; run "switchman init"`);
 const collector = (c?: Config) => (f.collector || process.env.SWITCHMAN_COLLECTOR || c?.collector || die('set "collector" in config or SWITCHMAN_COLLECTOR')).replace(/\/$/, '');
-const api = () => { const c = load(); return client({ collector: collector(c), adminKey: key(), site: c.site, actor: process.env.SWITCHMAN_ACTOR || 'cli' }); };
+const api = () => { const c = load(); return client({ collector: collector(c), adminKey: key(c), site: c.site, actor: process.env.SWITCHMAN_ACTOR || 'cli' }); };
 const out = (x: unknown, human: () => void) => (f.json ? console.log(JSON.stringify(x, null, 2)) : human());
 const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 const signed = (x: number) => `${x >= 0 ? '+' : ''}${pct(x)}`;
+
+const horizon = () => ({ effect: f.effect == null ? undefined : Number(f.effect), days: f.days == null ? undefined : Number(f.days) });
+function gain(l: any, value: any) {
+  const conversion = l?.lift == null ? 'conversion lift unavailable'
+    : `${signed(l.lift)} vs control (95% ${signed(l.lo)} to ${signed(l.hi)}, P(better) ${pct(l.pBetter)})`;
+  const revenue = value?.extra == null ? '' : ` · extra value ${value.extra}${value.lo == null ? '' : ` (95% ${value.lo} to ${value.hi})`}`;
+  return conversion + (l?.extra == null ? '' : `, ~${l.extra} extra conversions`) + revenue;
+}
+
+function permanent(p: any) {
+  if (p.permanent) console.log(`  original holdout through ${p.permanent.through.slice(0, 10)}: ${gain(p.permanent, p.permanent.valueGain)}`);
+}
 
 function htmlFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -47,19 +68,65 @@ function htmlFiles(dir: string): string[] {
 }
 
 const commands: Record<string, () => Promise<void> | void> = {
+  async setup() {
+    const existing = existsSync(f.config!) ? load() : undefined;
+    const remote = f.collector || process.env.SWITCHMAN_COLLECTOR;
+    if (remote && f.port) die('choose either --port or --collector');
+    const origin = (remote || localOrigin(f.port || (existing?.collector && new URL(existing.collector).port || undefined))).replace(/\/$/, '');
+    const site = f.site || arg || existing?.site || 'my-site';
+    if (existing && (existing.site !== site || existing.collector && existing.collector.replace(/^http:\/\/localhost:/, 'http://127.0.0.1:') !== origin && existing.collector !== origin)) die('site or collector conflicts with the existing config');
+    const result = await setup(f.config!, existing ? { ...existing, collector: origin } : starter(site, origin, f.event),
+      !remote);
+    out(result, () => console.log(`${site} at ${origin} (policy v${result.version})\n${result.snippet}\n${result.next}`));
+  },
+
+  async verify() {
+    const { verify } = await import('./verify.ts');
+    const c = load();
+    const r = await verify(arg ? { ...c, collector: collector(c) } : c, arg);
+    out(r, () => console.log(`ok (${r.source}, isolated) ${r.page} → ${r.attributed.map((x) => x.slot + ':' + x.variant).join(', ')} → account → ${r.event}`));
+  },
+
+  async explain() {
+    if (!arg || !f.vid || !f.visit) return die('usage: switchman explain page --vid visitor --visit visit [--context JSON] [--cookie sm_as_value]');
+    const r = explain(await api().policy(), arg, f.vid, f.visit, JSON.parse(f.context || '{}'), f.cookie);
+    out(r, () => r.slots.forEach((x) => console.log(`${arg}/${x.slot} → ${x.variant} (${x.pinned ? 'pinned, ' : ''}${x.reason}${x.segment ? ', ' + x.segment : ''})`)));
+  },
+
+  async opportunities() {
+    const rows = opportunities(await api().report(), horizon());
+    out(rows, () => {
+      if (!rows.length) console.log('No reported slots yet');
+      for (const r of rows) {
+        console.log(`${r.page}/${r.slot}  ${r.conv}/${r.n} converted · ${r.missed} did not convert. ${r.next}`);
+        if (r.funnel) console.log(`  page funnel: ${r.funnel.started} visits → ` +
+          r.funnel.steps.map((step) => `${step.event} ${step.n} (${step.lost} lost)`).join(' → '));
+        for (const o of r.outcomes) console.log(`  ${o.event} ${o.conv}/${o.n} (${o.rate == null ? 'no data' : pct(o.rate)})`);
+      }
+    });
+  },
+
+  async simulate() {
+    const t = parseAddress(arg || die('usage: switchman simulate page/slot [--days 28 --effect 0.2]'));
+    const a = api();
+    const [policy, report] = await Promise.all([a.policy(), a.report()]);
+    const r = simulate(policy, report, t.page, t.slot, horizon(), JSON.parse(f.context || '{}'));
+    const x = r.traffic;
+    out(r, () => {
+      console.log(r.assumptions);
+      console.log(`${x.daily.toFixed(1)} routed visits/day · ${x.days} days · detectable relative lift ${x.detectable == null ? 'unavailable' : pct(x.detectable)}`);
+      console.log(`For +${pct(x.effect)}: up to ${x.maxVariants} variants · two-arm duration ${x.daysForTwo ?? 'unknown'} days. ${x.reason}`);
+      if (r.off) console.log('Kill switch on');
+      for (const row of r.allocation) console.log(`  ${row.variant} (${row.how}) ${pct(row.share)}`);
+    });
+  },
+
   init() {
     if (existsSync(f.config!)) die(`${f.config} already exists`);
     const site = f.site || arg || 'my-site';
-    const cfg: Config = {
-      site,
-      collector: f.collector || 'http://localhost:8787',
-      objective: { events: ['signup'], window: '24h' },
-      control: 0.1,
-      explore: 0.05,
-      pages: {
-        home: { routes: ['/'], slots: { hero: { variants: ['default', 'challenger'], personalize_by: ['device'], variant_info: { challenger: { description: 'Describe the idea', hypothesis: 'Why it should win' } } } } },
-      },
-    };
+    const cfg = starter(site, f.collector || localOrigin());
+    const errors = validateConfig(cfg);
+    if (errors.length) die(errors.join('\n'));
     writeFileSync(f.config!, JSON.stringify(cfg, null, 2) + '\n');
     console.log(`wrote ${f.config}\n\nAdd this first in <head>:\n\n${snippet(cfg.collector!, site)}\n
 Mark up a slot (first variant is the default; others get "hidden"):
@@ -103,6 +170,10 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
         if (d === 'country' || from.startsWith('header:')) warn.push(`${pk}/${sk}: personalize_by "${d}" is only known at the edge (Next proxy / Worker); with the script tag alone every visit reads "none"`);
       }
     }
+    if (f.json) {
+      if (errs.length) process.exitCode = 1;
+      return console.log(JSON.stringify({ valid: !errs.length, warnings: warn, errors: errs }));
+    }
     warn.forEach((w) => console.log('warn  ' + w));
     errs.forEach((e) => console.log('error ' + e));
     if (errs.length) process.exit(1);
@@ -133,7 +204,8 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
       console.log(`policy v${r.version ?? '-'} · ${r.totals.exposures} exposures · ${r.totals.conversions} conversions`);
       for (const [pk, p] of Object.entries<any>(r.pages || {})) {
         const l = p.lift;
-        console.log(`\n${pk}: measured gain ${signed(l.lift)} (95% ${signed(l.lo)}..${signed(l.hi)}, P(better) ${pct(l.pBetter)}), ~${l.extra} extra conversions${p.era?.start ? ` since ${p.era.start.slice(0, 10)}` : ''}`);
+        console.log(`\n${pk}: measured gain ${gain(l, p.valueGain)}${p.era?.start ? ` since ${p.era.start.slice(0, 10)}` : ''}`);
+        permanent(p);
         for (const [sk, s] of Object.entries<any>(p.slots)) {
           console.log(`  ${sk} (${s.mode}${s.splits.length ? ', own split: ' + s.splits.join(', ') : ''})`);
           s.arms.forEach((a: any, i: number) => console.log(
@@ -148,7 +220,8 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
     out(s, () => {
       console.log(`${s.site} · policy v${s.version ?? '-'} · trained ${s.trainedAt ?? 'never'} · ${s.totals.exposures} exposures · ${s.totals.conversions} conversions`);
       for (const [pk, p] of Object.entries<any>(s.pages)) {
-        console.log(`\n${pk}: ${signed(p.gain.lift)} vs control (P(better) ${pct(p.gain.pBetter)})`);
+        console.log(`\n${pk}: ${gain(p.gain, p.valueGain)}`);
+        permanent(p);
         for (const [sk, sl] of Object.entries<any>(p.slots)) {
           console.log(`  ${sk}: ` + sl.variants.map((v: any) => `${v.variant}${v.default ? '*' : ''} ${v.label} ${pct(v.share)}`).join(' · '));
         }
@@ -162,6 +235,7 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
   async plan() {
     const p = await api().plan();
     out(p, () => {
+      for (const b of p.blocked || []) console.log(`blocked ${b.id} ${b.message}`);
       if (!p.recommendations.length) return console.log('nothing to do right now');
       for (const r of p.recommendations) console.log(`[${r.type}${r.auto ? ', auto' : ''}] ${r.title}\n  ${r.why}\n  $ ${r.command}`);
     });
@@ -171,11 +245,23 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
     const a = api();
     if (!f.apply) {
       const p = await a.plan();
-      const auto = p.recommendations.filter((r: any) => r.type === 'promote' || r.type === 'retire');
-      console.log(auto.length ? `would apply:\n${auto.map((r: any) => `  - ${r.title}`).join('\n')}\n\nrun with --apply to apply` : 'nothing to promote or retire');
+      if (p.blocked?.length) return out({ blocked: p.blocked, actions: [] }, () =>
+        p.blocked.forEach((x: any) => console.log(`blocked ${x.id} ${x.message}`)));
+      const seen = new Set<string>();
+      const auto = p.recommendations.filter((r: any) => {
+        const slot = r.page + '.' + r.slot;
+        if (seen.has(slot) || !['promote', 'retire'].includes(r.type)) return false;
+        seen.add(slot);
+        return true;
+      });
+      out({ blocked: [], actions: auto }, () => console.log(auto.length ? `would apply:\n${auto.map((r: any) => `  - ${r.title}`).join('\n')}\n\nrun with --apply to apply` : 'nothing to promote or retire'));
       return;
     }
     const r = await a.autopilot();
+    if (r.blocked?.length) {
+      process.exitCode = 1;
+      return out(r, () => r.blocked.forEach((x: any) => console.log(`blocked ${x.id} ${x.message}`)));
+    }
     out(r, () => console.log(r.applied.length ? r.applied.map((x: any) => `applied: ${x.title}`).join('\n') : 'nothing applied'));
   },
 
@@ -221,7 +307,7 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
     const ls = await api().learnings();
     out(ls, () => {
       if (!ls.length) return console.log('no learnings yet (they are recorded when variants are promoted or retired)');
-      for (const l of ls) console.log(`${l.at.slice(0, 10)} ${l.result === 'won' ? 'WON ' : 'LOST'} ${l.page}/${l.slot}:${l.variant}${l.description ? ` — ${l.description}` : ''}${l.rate != null ? ` (${pct(l.rate)} vs ${pct(l.defaultRate ?? 0)})` : ''}`);
+      for (const l of ls) console.log(`${l.at.slice(0, 10)} ${l.result === 'won' ? 'WON ' : 'LOST'} ${l.page}/${l.slot}:${l.variant}${l.description ? ` / ${l.description}` : ''}${l.rate != null ? ` (${pct(l.rate)} vs ${pct(l.defaultRate ?? 0)})` : ''}`);
     });
   },
 
@@ -230,7 +316,8 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
     const t = parseAddress(arg || die('usage: switchman brief page/slot [--html dir]'));
     const a = api();
     const [report, learnings, p] = await Promise.all([a.report(), a.learnings(), a.plan()]);
-    console.log(brief({ config: c, page: t.page, slot: t.slot, report, learnings, content: f.html ? scanDir(f.html) : [], recommendations: p.recommendations }));
+    const markdown = brief({ config: c, page: t.page, slot: t.slot, report, learnings, content: f.html ? scanDir(f.html) : [], recommendations: p.recommendations });
+    out({ markdown }, () => console.log(markdown));
   },
 
   async gap() {
@@ -247,7 +334,7 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
   async mcp() {
     const c = load();
     const { runMcp } = await import('./mcp.ts');
-    await runMcp({ collector: collector(c), adminKey: key(), site: c.site, config: load, content: () => (f.html ? scanDir(f.html) : []), allowAct: !!f['allow-act'] });
+    await runMcp({ collector: collector(c), adminKey: key(c), site: c.site, config: load, content: () => (f.html ? scanDir(f.html) : []), allowAct: !!f['allow-act'] });
   },
 
   snippet() {
@@ -278,6 +365,8 @@ Then: switchman validate --html ./public && switchman push --html ./public`);
 
 const help = `switchman <command>
 
+start      setup [site] [--port 8787 | --collector URL] [--event signup] · verify [page URL]
+explore    opportunities · simulate page/slot [--days 28 --effect 0.2] · explain page --vid ID --visit ID [--context JSON]
 setup      init [site] · validate [--html dir] · push [--html dir] · snippet [--hold] · build <dir> [--inline|--hold]
 results    show · report · pulse · doctor · learnings · history      (all take --json)
 decide     plan · autopilot [--apply] · brief page/slot [--html dir]
@@ -289,4 +378,4 @@ env: SWITCHMAN_ADMIN_KEY, SWITCHMAN_COLLECTOR`;
 
 const run = commands[cmd];
 if (!run) { console.log(help); if (cmd) process.exit(1); }
-else Promise.resolve(run()).catch((e) => die(e instanceof ApiError ? `collector said ${e.status}: ${JSON.stringify(e.body, null, 2)}` : String(e?.message || e)));
+else Promise.resolve().then(run).catch((e) => die(e instanceof ApiError ? `collector said ${e.status}: ${JSON.stringify(e.body, null, 2)}` : String(e?.message || e)));

@@ -73,7 +73,7 @@ describe('brief', () => {
     expect(md).toContain('# Brief: home/hero');
     expect(md).toContain('Copy: "Never wait for an A/B test again"');
     expect(md).toMatch(/### b · (favored|learning|new)/);
-    expect(md).toContain('LOST: home/hero:b — Pain-led headline (hypothesis: A/B fatigue is real)');
+    expect(md).toContain('LOST: home/hero:b / Pain-led headline (hypothesis: A/B fatigue is real)');
     expect(md).toContain('## Your task');
   });
 });
@@ -89,7 +89,7 @@ describe('MCP server', () => {
   it('exposes read tools; acting only when allowed', async () => {
     const ro = await connect(false);
     const names = (await ro.listTools()).tools.map((x) => x.name).sort();
-    expect(names).toEqual(['switchman_brief', 'switchman_doctor', 'switchman_history', 'switchman_learnings', 'switchman_plan', 'switchman_results', 'switchman_status']);
+    expect(names).toEqual(['switchman_brief', 'switchman_doctor', 'switchman_explain', 'switchman_history', 'switchman_learnings', 'switchman_opportunities', 'switchman_plan', 'switchman_results', 'switchman_simulate', 'switchman_status', 'switchman_verify']);
     const status = JSON.parse(((await ro.callTool({ name: 'switchman_status', arguments: {} })).content as any)[0].text);
     expect(status.pages.home.slots.hero.variants.map((v: any) => v.variant)).toEqual(['a', 'b']);
     const br = ((await ro.callTool({ name: 'switchman_brief', arguments: { page: 'home', slot: 'hero' } })).content as any)[0].text;
